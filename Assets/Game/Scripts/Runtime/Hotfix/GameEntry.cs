@@ -24,7 +24,9 @@ namespace Game.Runtime.Hotfix
             }
             else
             {
-                Debug.LogError("=== Hotfix: KeepNode 加载失败！ ===");
+                // 通知 AOT 启动失败，避免提交不可用的候选版本。
+                if (nodeHandle.IsValid()) Addressables.Release(nodeHandle);
+                throw new System.InvalidOperationException("KeepNode 加载失败");
             }
         }
     }

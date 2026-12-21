@@ -10,8 +10,8 @@ namespace Game.Editor
 {
     public class AddressableAutoGroupTool
     {
-        private const string ResBundlePath = HotUpdateConsts.ResBundlePath;
-        private const string ResBuildInPath = HotUpdateConsts.ResBuildInPath;
+        private const string m_ResBundlePath = HotUpdateConsts.ResBundlePath;
+        private const string m_ResBuildInPath = HotUpdateConsts.ResBuildInPath;
 
         [MenuItem("FreamWork/Addressables/Auto Group ResBundle")]
         public static void AutoGroup()
@@ -19,30 +19,29 @@ namespace Game.Editor
             AddressableAssetSettings settings = AddressableAssetSettingsDefaultObject.GetSettings(true);
             if (settings == null)
             {
-                Debug.LogError("[AddressableAutoGrouper] Addressable Asset Settings 未找到，请先初始化 Addressables。");
-                return;
+                throw new System.InvalidOperationException("请先初始化 Addressables");
             }
 
             Debug.Log("[AddressableAutoGrouper] 开始自动分组...");
 
-            if (Directory.Exists(ResBundlePath))
+            if (Directory.Exists(m_ResBundlePath))
             {
-                ProcessDirectoryRecursively(new DirectoryInfo(ResBundlePath), settings, ResBundlePath,
+                ProcessDirectoryRecursively(new DirectoryInfo(m_ResBundlePath), settings, m_ResBundlePath,
                     HotUpdateConsts.GroupPrefixBundle);
             }
             else
             {
-                Debug.LogWarning($"[AddressableAutoGrouper] 目录未找到: {ResBundlePath}");
+                Debug.LogWarning($"[AddressableAutoGrouper] 目录未找到: {m_ResBundlePath}");
             }
 
-            if (Directory.Exists(ResBuildInPath))
+            if (Directory.Exists(m_ResBuildInPath))
             {
-                ProcessDirectoryRecursively(new DirectoryInfo(ResBuildInPath), settings, ResBuildInPath,
+                ProcessDirectoryRecursively(new DirectoryInfo(m_ResBuildInPath), settings, m_ResBuildInPath,
                     HotUpdateConsts.GroupPrefixBuildIn);
             }
             else
             {
-                Debug.Log($"[AddressableAutoGrouper] (可选) 内置资源目录未找到: {ResBuildInPath}");
+                Debug.Log($"[AddressableAutoGrouper] (可选) 内置资源目录未找到: {m_ResBuildInPath}");
             }
 
             CleanUpGroups(settings);
@@ -63,6 +62,9 @@ namespace Game.Editor
                 if (group == settings.DefaultGroup) continue;
                 if (group.Name == "Built In Data") continue;
                 if (group.ReadOnly) continue;
+                // 只维护自动生成的分组，保留用户自建分组。
+                if (!group.Name.StartsWith(HotUpdateConsts.GroupPrefixBuildIn)
+                    && !group.Name.StartsWith(HotUpdateConsts.GroupPrefixBundle)) continue;
 
                 var entriesToRemove = new System.Collections.Generic.List<AddressableAssetEntry>();
                 foreach (var entry in group.entries)
@@ -129,14 +131,11 @@ namespace Game.Editor
                     string assetPath = ConvertToProjectRelativePath(f.FullName);
                     string guid = AssetDatabase.AssetPathToGUID(assetPath);
 
-                    if (!string.IsNullOrEmpty(guid))
-                    {
-                        string address = assetPath.Replace(rootPath + "/", "");
-
-                        AddressableAssetEntry entry = settings.CreateOrMoveEntry(guid, group, false, false);
-                        entry.address = address;
-                        entry.SetLabel(HotUpdateConsts.LabelDefault, true, true);
-                    }
+                    if (string.IsNullOrEmpty(guid)) throw new InvalidDataException("资源没有 GUID: " + assetPath);
+                    string address = assetPath.Replace(rootPath + "/", "");
+                    AddressableAssetEntry entry = settings.CreateOrMoveEntry(guid, group, false, false);
+                    entry.address = address;
+                    entry.SetLabel(HotUpdateConsts.LabelDefault, true, true);
                 }
             }
 

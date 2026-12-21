@@ -12,7 +12,7 @@
 /[Cc]rashlytics/
 
 # --- Addressables 资源系统 ---
-/[Aa]ssets/[Ss]treaming[Aa]ssets/aa/*
+/[Aa]ssets/[Ss]treaming[Aa]ssets/aa/
 /[Aa]ssets/[Ss]treaming[Aa]ssets/[Bb]undles/
 /[Ss]erver[Dd]ata/
 
@@ -59,6 +59,15 @@ Thumbs.db
 # 如果你的插件是以源码形式存在的，可以取消下面注释
 # /[Aa]ssets/Plugins/*.dll
 
-# --- 再次强调：不要忽略 .meta 文件 ---
-# 确保所有的 .meta 文件都能被 Git 追踪
+# --- 默认保留 Unity 资源的 .meta，构建临时文件单独排除 ---
 !*.meta
+
+# --- Addressables 构建临时文件 ---
+/Assets/AddressableAssetsData/link.xml
+/Assets/AddressableAssetsData/link.xml.meta
+/[Aa]ssets/[Ss]treaming[Aa]ssets/aa.meta
+/Assets/Addressables_Temp/
+/Assets/Addressables_Temp.meta
+
+# --- Luban 表格编辑时的 Excel 临时锁文件 ---
+/LubanConfig/Config/Datas/~$*.xlsx
