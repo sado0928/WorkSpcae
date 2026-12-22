@@ -175,15 +175,15 @@ namespace Game.Runtime.Hotfix
             // 如果未指定域，优先在当前域找，找不到去 Global 找
             if (scope == null)
             {
-                if (UnloadAssetFromScope(path, CurrentTypeBySceneType)) return;
+                if (UnloadAssetFromScene(path, CurrentTypeBySceneType)) return;
                 if (CurrentTypeBySceneType != ResTypeByScene.Global)
                 {
-                    UnloadAssetFromScope(path, ResTypeByScene.Global);
+                    UnloadAssetFromScene(path, ResTypeByScene.Global);
                 }
             }
             else
             {
-                UnloadAssetFromScope(path, scope.Value);
+                UnloadAssetFromScene(path, scope.Value);
             }
         }
 
@@ -196,12 +196,12 @@ namespace Game.Runtime.Hotfix
             GC.Collect();
         }
         
-        private bool UnloadAssetFromScope(string path, ResTypeByScene scope)
+        private bool UnloadAssetFromScene(string path, ResTypeByScene scene)
         {
-            if (m_CacheDic[scope].TryGetValue(path, out UnityEngine.Object obj))
+            if (m_CacheDic[scene].TryGetValue(path, out UnityEngine.Object obj))
             {
                 if (obj != null) Addressables.Release(obj);
-                m_CacheDic[scope].Remove(path);
+                m_CacheDic[scene].Remove(path);
                 Global.LogEditor($"卸载资源{obj.name}");
                 return true;
             }
