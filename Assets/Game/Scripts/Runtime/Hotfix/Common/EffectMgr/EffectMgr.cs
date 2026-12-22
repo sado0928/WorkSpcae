@@ -59,10 +59,20 @@ namespace Game.Runtime.Hotfix
 
             Global.gApp.gPoolMgr.Spawn<T>(assetPath).SetCallback((effectBase) =>
             {
+                if (effectBase == null)
+                {
+                    handle.Complete(null);
+                    return;
+                }
+                if (m_EffectRoot == null || (!ReferenceEquals(parent, null) && parent == null))
+                {
+                    Global.gApp.gPoolMgr.Despawn(effectBase.gameObject);
+                    handle.Complete(null);
+                    return;
+                }
                 effectBase.transform.SetParent(parent ?? m_EffectRoot, false);
                 if (isLoop) effectBase.SetLoop(true);
                 
-                handle.Complete(effectBase);
                 m_Effects.Add(effectBase);
 
                 // 优先使用传入的 duration，如果没有则使用 EffectBase 自动计算的时长
@@ -71,6 +81,7 @@ namespace Game.Runtime.Hotfix
                     float finalDuration = duration > 0 ? duration : effectBase.m_MaxDuration;
                     effectBase.SetFinalDuration(finalDuration);
                 }
+                handle.Complete(effectBase);
             });
 
             return handle;
@@ -78,24 +89,9 @@ namespace Game.Runtime.Hotfix
         
         public void PlayEffect(string assetPath, Transform parent = null, bool isLoop = false,float duration = -1f)
         {
-            EffectHandle<EffectBase> handle = new EffectHandle<EffectBase>();
-
-            Global.gApp.gPoolMgr.Spawn<EffectBase>(assetPath).SetCallback((effectBase) =>
-            {
-                effectBase.transform.SetParent(parent ?? m_EffectRoot, false);
-                if (isLoop) effectBase.SetLoop(true);
-                
-                handle.Complete(effectBase);
-                m_Effects.Add(effectBase);
-
-                // 优先使用传入的 duration，如果没有则使用 EffectBase 自动计算的时长
-                if (!isLoop)
-                {
-                    float finalDuration = duration > 0 ? duration : effectBase.m_MaxDuration;
-                    effectBase.SetFinalDuration(finalDuration);
-                }
-            });
+            PlayEffect<EffectBase>(assetPath, parent, isLoop, duration);
         }
+
         // 唯一接口
         public void Dispose(EffectBase handle)
         {

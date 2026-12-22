@@ -33,6 +33,11 @@ namespace Game.Runtime.Hotfix
             EntityHandle<T> handle = new EntityHandle<T>();
             Global.gApp.gPoolMgr.Spawn<T>(assetPath).SetCallback((entityBase) =>
             {
+                if (entityBase == null)
+                {
+                    handle.Complete(null);
+                    return;
+                }
                 long sInstanceID = entityBase.GetInstanceID();
                 // 实体节点
                 entityBase.transform.SetParent(parent ?? m_EntityRoot, false);

@@ -25,7 +25,7 @@ namespace Game.Runtime.Hotfix
         public UILayer Layer;              // 层级
         public ResTypeByScene ResTypeByScene;      // 资源归属场景
         public bool ClickMaskClose;        // 是否开启点击遮罩关闭
-        public bool KeepCached;            // 是否缓存实例
+        public bool KeepCached;            // 是否保留 Prefab 资源，关闭时仍销毁实例
         
     }
     
@@ -50,23 +50,38 @@ namespace Game.Runtime.Hotfix
         /// </summary>
         public void SetCallback(Action<T> callback)
         {
-            m_OnComplete = callback;
-            if (m_IsDone && m_Result != null)
+            if (m_IsDone)
             {
-                m_OnComplete?.Invoke(m_Result);
-                m_OnComplete = null; // 触发一次后清空，避免重复
+                InvokeCallback(callback);
+                return;
             }
+            m_OnComplete = callback;
         }
 
         /// <summary>
-        /// 内部调用：标记加载完成
+        /// 内部调用：标记加载完成。失败、取消或拦截均返回 null。
         /// </summary>
         public void Complete(T result)
         {
+            if (m_IsDone) return;
             m_Result = result;
             m_IsDone = true;
-            m_OnComplete?.Invoke(m_Result);
+            var callback = m_OnComplete;
             m_OnComplete = null;
+            InvokeCallback(callback);
+        }
+
+        private void InvokeCallback(Action<T> callback)
+        {
+            try
+            {
+                callback?.Invoke(m_Result);
+            }
+            catch (Exception e)
+            {
+                // 单个业务回调异常不能中断后续排队或关闭的请求。
+                Debug.LogException(e);
+            }
         }
     }
 

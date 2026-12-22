@@ -36,21 +36,15 @@ namespace Game.Runtime.Hotfix
 
         public void ChangeState(string key)
         {
-            // 如果目标是 Loading 流程本身，直接切
-            if (key == ProcedureDefine.LoadingScene)
+            // 离开旧流程前锁定目标，避免连续切换使场景和业务流程错位。
+            if (TargetProcedureKey != null) return;
+            if (string.IsNullOrEmpty(key) || key == ProcedureDefine.LoadingScene ||
+                !m_Procedures.ContainsKey(key) || string.IsNullOrWhiteSpace(ProcedureDefine.GetProcedureConfig(key)?.Path))
             {
-                SwitchInternal(key);
+                Debug.LogError($"[ProcedureMgr] Invalid target: {key}");
                 return;
             }
 
-            // 如果当前已经在 Loading 流程中，不要重复切 Loading，直接更新目标
-            if (m_CurrentProcedure != null && m_CurrentProcedure.Key == ProcedureDefine.LoadingScene)
-            {
-                TargetProcedureKey = key;
-                return;
-            }
-
-            // 正常业务切换：拦截！先切到 Loading
             TargetProcedureKey = key;
             SwitchInternal(ProcedureDefine.LoadingScene);
         }
@@ -58,17 +52,24 @@ namespace Game.Runtime.Hotfix
         /// <summary>
         /// Loading 流程结束后的回调，由 ProcedureLoading 调用
         /// </summary>
-        public void OnLoadingComplete()
+        internal void OnLoadingComplete()
         {
-            if (!string.IsNullOrEmpty(TargetProcedureKey))
+            if (TargetProcedureKey == null) return;
+            SwitchInternal(TargetProcedureKey);
+            TargetProcedureKey = null;
+        }
+
+        // 非主场景失败时只回退一次。主场景也失败则解除切换锁，允许手动重试。
+        internal bool TryReturnToMain()
+        {
+            if (TargetProcedureKey != ProcedureDefine.MainScene)
             {
-                SwitchInternal(TargetProcedureKey);
-                TargetProcedureKey = null;
+                TargetProcedureKey = ProcedureDefine.MainScene;
+                return true;
             }
-            else
-            {
-                Debug.LogError("[ProcedureMgr] Loading completed but no target procedure set!");
-            }
+
+            TargetProcedureKey = null;
+            return false;
         }
 
         private void SwitchInternal(string key)
@@ -105,6 +106,8 @@ namespace Game.Runtime.Hotfix
                 kv.Value.OnDestroy();
             }
             m_Procedures.Clear();
+            m_CurrentProcedure = null;
+            TargetProcedureKey = null;
         }
     }
 }

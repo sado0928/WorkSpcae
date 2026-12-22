@@ -21,6 +21,10 @@ namespace Game.Runtime.Hotfix
         private AudioSource m_BGMSource;
         private AudioSource m_VoiceSource;
         private List<AudioSource> m_SFXPool;
+        // 每个播放中的音源持有一次加载引用，播放结束或被抢占时归还。
+        private readonly Dictionary<AudioSource, AudioClip> m_PlayingClips = new();
+        private readonly List<AudioSource> m_FinishedSources = new();
+        private bool m_Destroyed;
         private int m_MaxSFXCount = 16; // 最大同时播放音效数
 
         // 设置
@@ -72,6 +76,14 @@ namespace Game.Runtime.Hotfix
         /// </summary>
         public void OnIUpdate(float dt)
         {
+            foreach (var source in m_PlayingClips.Keys)
+            {
+                if (source == m_BGMSource) continue; // BGM 暂停后仍需恢复
+                if (source == null || !source.isPlaying) m_FinishedSources.Add(source);
+            }
+            foreach (var source in m_FinishedSources) ReleaseClip(source);
+            m_FinishedSources.Clear();
+
             // 监听器位置同步 (关键：支持 3D 音效随相机移动)
             // 即使场景切换，只要新相机标记为 MainCamera，听觉中心就会自动跟过去
             if (Camera.main != null)
@@ -92,6 +104,33 @@ namespace Game.Runtime.Hotfix
                     }
                 }
             }
+        }
+
+        private bool CanPlay(AudioClip clip)
+        {
+            if (clip == null) return false;
+            if (!m_Destroyed) return true;
+            m_App.gResMgr.ReleaseAsset(clip);
+            return false;
+        }
+
+        private void BindClip(AudioSource source, AudioClip clip)
+        {
+            ReleaseClip(source);
+            source.clip = clip;
+            m_PlayingClips.Add(source, clip);
+        }
+
+        private void ReleaseClip(AudioSource source)
+        {
+            if (!m_PlayingClips.TryGetValue(source, out var clip)) return;
+            m_PlayingClips.Remove(source);
+            if (source != null)
+            {
+                source.Stop();
+                source.clip = null;
+            }
+            m_App.gResMgr.ReleaseAsset(clip);
         }
 
         private AudioSource CreateAudioSource(string name, bool loop, Transform parent = null)
@@ -180,12 +219,20 @@ namespace Game.Runtime.Hotfix
 
             m_App.gResMgr.LoadAudioAsync(config.Path, (clip) =>
             {
-                if (clip == null) return;
-                
-                // 确保异步加载回来后，还是我们要播的那首（防止连续切换导致的错乱）
-                if (m_CurrentBGMPath != config.Path) return;
+                if (!CanPlay(clip))
+                {
+                    if (m_CurrentBGMPath == config.Path) m_CurrentBGMPath = null;
+                    return;
+                }
 
-                m_BGMSource.clip = clip;
+                // 确保异步加载回来后，还是我们要播的那首（防止连续切换导致的错乱）
+                if (m_CurrentBGMPath != config.Path)
+                {
+                    m_App.gResMgr.ReleaseAsset(clip);
+                    return;
+                }
+
+                BindClip(m_BGMSource, clip);
                 m_BGMSource.Play();
                 ApplyBGMVolume();
             }, forceGlobal);
@@ -193,7 +240,7 @@ namespace Game.Runtime.Hotfix
 
         public void StopBGM()
         {
-            m_BGMSource.Stop();
+            ReleaseClip(m_BGMSource);
             m_CurrentBGMPath = null;
         }
 
@@ -222,11 +269,11 @@ namespace Game.Runtime.Hotfix
 
             m_App.gResMgr.LoadAudioAsync(config.Path, (clip) =>
             {
-                if (clip == null) return;
+                if (!CanPlay(clip)) return;
                 AudioSource source = GetAvailableSFXSource();
                 source.transform.position = Vector3.zero;
                 source.spatialBlend = 0; // 2D
-                source.clip = clip;
+                BindClip(source, clip);
                 source.volume = m_SoundVolume * m_GlobalVolume;
                 source.Play();
             }, forceGlobal);
@@ -270,11 +317,11 @@ namespace Game.Runtime.Hotfix
 
             m_App.gResMgr.LoadAudioAsync(config.Path, (clip) =>
             {
-                if (clip == null) return;
+                if (!CanPlay(clip)) return;
                 AudioSource source = GetAvailableSFXSource();
                 source.transform.position = position;
                 source.spatialBlend = 1.0f; // 3D
-                source.clip = clip;
+                BindClip(source, clip);
                 source.volume = m_SoundVolume * m_GlobalVolume;
                 source.minDistance = 1.0f;
                 source.maxDistance = 20.0f;
@@ -296,14 +343,19 @@ namespace Game.Runtime.Hotfix
 
             m_App.gResMgr.LoadAudioAsync(config.Path, (clip) =>
             {
-                if (clip == null) return;
-                
+                if (!CanPlay(clip)) return;
+                if (target == null)
+                {
+                    m_App.gResMgr.ReleaseAsset(clip);
+                    return;
+                }
+
                 GameObject go = new GameObject("Temp3DAudio");
                 go.transform.SetParent(target);
                 go.transform.localPosition = Vector3.zero;
                 
                 AudioSource source = go.AddComponent<AudioSource>();
-                source.clip = clip;
+                BindClip(source, clip);
                 source.spatialBlend = 1.0f;
                 source.volume = m_SoundVolume * m_GlobalVolume;
                 source.Play();
@@ -332,8 +384,8 @@ namespace Game.Runtime.Hotfix
 
             m_App.gResMgr.LoadAudioAsync(config.Path, (clip) =>
             {
-                if (clip == null) return;
-                m_VoiceSource.clip = clip;
+                if (!CanPlay(clip)) return;
+                BindClip(m_VoiceSource, clip);
                 m_VoiceSource.Play();
                 ApplyVoiceVolume();
             }, forceGlobal);
@@ -372,6 +424,8 @@ namespace Game.Runtime.Hotfix
         
         public void OnDestroy()
         {
+            m_Destroyed = true;
+            foreach (var source in new List<AudioSource>(m_PlayingClips.Keys)) ReleaseClip(source);
             if (m_AudioRoot != null)
             {
                 Global.gApp.gResMgr.Destroy(m_AudioRoot.gameObject);

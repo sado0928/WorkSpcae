@@ -24,7 +24,15 @@ namespace Game.Runtime.Hotfix
                 return null;
             }
         
-            return new ByteBuf(asset.bytes);
+            // Luban 只需要字节数据，不长期持有 TextAsset。
+            try
+            {
+                return new ByteBuf(asset.bytes);
+            }
+            finally
+            {
+                Global.gApp.gResMgr.ReleaseAsset(asset);
+            }
         }
         
         public T GetData<T>(string key) where T: class, ICfgAble

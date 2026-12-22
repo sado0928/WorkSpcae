@@ -41,31 +41,31 @@ namespace Game.Runtime.Hotfix
             }
             if (Input.GetKeyDown(KeyCode.F1))
             {
-                gApp.gUIMgr.LoadUIAsync<HeadUI>(UIDefine.HeadUI);
+                gApp.gUIMgr.TryOpenUIAsync<HeadUI>(UIDefine.HeadUI);
             }
             if (Input.GetKeyDown(KeyCode.F2))
             {
-                gApp.gUIMgr.LoadUIAsync<BagUI>(UIDefine.BagUI);
+                gApp.gUIMgr.TryOpenUIAsync<BagUI>(UIDefine.BagUI);
             }
             if (Input.GetKeyDown(KeyCode.F3))
             {
-                gApp.gUIMgr.LoadUIAsync<HeroUI>(UIDefine.HeroUI);
+                gApp.gUIMgr.TryOpenUIAsync<HeroUI>(UIDefine.HeroUI);
             }
             if (Input.GetKeyDown(KeyCode.F4))
             {
-                gApp.gUIMgr.LoadUIAsync<LevelUI>(UIDefine.LevelUI);
+                gApp.gUIMgr.TryOpenUIAsync<LevelUI>(UIDefine.LevelUI);
             }
             if (Input.GetKeyDown(KeyCode.F5))
             {
-                gApp.gUIMgr.LoadUIAsync<HelpUI>(UIDefine.HelpUI);
+                gApp.gUIMgr.TryOpenUIAsync<HelpUI>(UIDefine.HelpUI);
             }
             if (Input.GetKeyDown(KeyCode.F6))
             {
-                gApp.gUIMgr.LoadUIAsync<SettingUI>(UIDefine.SettingUI);
+                gApp.gUIMgr.TryOpenUIAsync<SettingUI>(UIDefine.SettingUI);
             } 
             if (Input.GetKeyDown(KeyCode.F7))
             {
-                gApp.gUIMgr.LoadUIAsync<ShopUI>(UIDefine.ShopUI);
+                gApp.gUIMgr.TryOpenUIAsync<ShopUI>(UIDefine.ShopUI);
             }
             if (Input.GetKeyDown(KeyCode.F8))
             {

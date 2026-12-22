@@ -5,6 +5,7 @@ namespace Game.Runtime.Hotfix
 {
     public class EffectBase : PoolBase
     {
+        internal System.Action OnReturned;
         private ParticleSystem[] m_Particles;
         public float m_MaxDuration { get; private set; } 
         private int m_LoopTimerId = -1;
@@ -20,6 +21,8 @@ namespace Game.Runtime.Hotfix
         }
         protected override void OnDespawn()
         {
+            OnReturned?.Invoke();
+            OnReturned = null;
             Global.gApp.gEffectMgr.OnDespawn(this);
             StopLoopTimer();
             StopFinalDurationTimer();

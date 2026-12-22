@@ -30,7 +30,7 @@ namespace Game.Runtime.Hotfix
         public void SetCallback(Action<T> callback)
         {
             m_OnComplete = callback;
-            if (m_IsDone && m_Result != null)
+            if (m_IsDone)
             {
                 m_OnComplete?.Invoke(m_Result);
                 m_OnComplete = null; // 触发一次后清空，避免重复
@@ -42,31 +42,33 @@ namespace Game.Runtime.Hotfix
         /// </summary>
         public void Complete(T result)
         {
+            if (m_IsDone) return;
             m_Result = result;
             m_IsDone = true;
             if (Position !=default) SetPosition(Position);
             if (Rotation !=default) SetRotation(Rotation);
             if (Scale !=default) SetScale(Scale);
-            m_OnComplete?.Invoke(m_Result);
+            var callback = m_OnComplete;
             m_OnComplete = null;
+            callback?.Invoke(m_Result);
         }
         
         public void SetPosition(Vector3 pos)
         {
             Position = pos;
-            if (m_IsDone) m_Result.OnSetPosition(pos); 
+            if (m_IsDone && m_Result != null) m_Result.OnSetPosition(pos);
         }
 
         public void SetRotation(Vector3 rot)
         {
             Rotation = rot;
-            if (m_IsDone) m_Result.OnSetRotation(rot);
+            if (m_IsDone && m_Result != null) m_Result.OnSetRotation(rot);
         }
         
         public void SetScale(Vector3 scale)
         {
             Scale = scale;
-            if (m_IsDone) m_Result.OnSetScale(scale);
+            if (m_IsDone && m_Result != null) m_Result.OnSetScale(scale);
         }
     }
 

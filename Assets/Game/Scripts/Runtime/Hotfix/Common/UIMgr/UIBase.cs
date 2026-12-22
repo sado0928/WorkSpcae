@@ -99,14 +99,14 @@ namespace Game.Runtime.Hotfix
 
         protected override void OnDestroy()
         {
+            // 异常销毁可能跳过 OnClose，不能只清空 ID 列表。
+            ClearTimers();
             // 1. 调用 ResBase 的资源自动释放逻辑
             base.OnDestroy();
 
             // 2. 清理 UI 特有的引用
             m_SubCanvases.Clear();
             m_SubCanvasScalers.Clear();
-            m_TimerIds.Clear();
-            m_FrameTimerIds.Clear();
         }
         
         /// <summary>
@@ -132,9 +132,14 @@ namespace Game.Runtime.Hotfix
         public void OnClose(float lastCloseTime)
         {
             LastCloseTime = lastCloseTime;
+            ClearTimers();
+            OnClose();
+        }
+
+        internal void ClearTimers()
+        {
             RemoveAllTimer();
             RemoveAllFrameTimer();
-            OnClose();
         }
 
         // 定义抽象每个UI脚本实现
@@ -178,50 +183,49 @@ namespace Game.Runtime.Hotfix
         }
 
         /// <summary>
-        /// 统一设置所有子 Canvas 的排序、距离和相机
+        /// 统一设置所有子 Canvas 的排序和距离。
         /// </summary>
         public void SetAddSorting(int order, float distance)
         {
-            if (m_SubCanvases == null) return;
-            var distanceStep = Global.gApp.gUIMgr.m_DistanceStep;
-            var orderStep = Global.gApp.gUIMgr.m_OrderStep;
-            foreach (Canvas canvas in m_SubCanvases)
+            var uiMgr = Global.gApp.gUIMgr;
+            SetSorting(order + uiMgr.m_OrderStep, distance - uiMgr.m_DistanceStep);
+        }
+
+        public void SetReduceSorting(int order, float distance)
+        {
+            var uiMgr = Global.gApp.gUIMgr;
+            SetSorting(order - uiMgr.m_OrderStep, distance + uiMgr.m_DistanceStep);
+        }
+
+        internal void SetSorting(int order, float distance)
+        {
+            if (m_FinalOrder == order && m_FinalDistance == distance) return;
+            m_FinalOrder = order;
+            m_FinalDistance = distance;
+            foreach (var canvas in m_SubCanvases)
             {
-                if (canvas != null)
-                {
-                    //设置 Order 
-                    m_FinalOrder = order + orderStep;
-                    canvas.sortingOrder = m_FinalOrder;
-                    
-                    //独立计算每个 SubCanvas 的 Distance
-                    m_FinalDistance = distance - distanceStep;
-                    canvas.planeDistance = m_FinalDistance;
-                }
+                if (canvas == null) continue;
+                canvas.sortingOrder = order;
+                canvas.planeDistance = distance;
             }
+            RefreshEffectSorting();
         }
 
         /// <summary>
-        /// 统一设置所有子 Canvas 的排序、距离和相机
+        /// 给当前界面内的按钮绑定防连点回调，间隔按真实时间计算，互不影响。
         /// </summary>
-        public void SetReduceSorting(int order, float distance)
+        protected void BindClick(Button button, UnityEngine.Events.UnityAction onClick, float interval = 0.25f)
         {
-            if (m_SubCanvases == null) return;
-            var distanceStep = Global.gApp.gUIMgr.m_DistanceStep;
-            var orderStep = Global.gApp.gUIMgr.m_OrderStep;
-            foreach (Canvas canvas in m_SubCanvases)
+            if (button == null || onClick == null) return;
+            float nextClickTime = 0f;
+            button.onClick.AddListener(() =>
             {
-                if (canvas != null)
-                {
-                    // 设置 Order 
-                    m_FinalOrder = order - orderStep;
-                    canvas.sortingOrder = m_FinalOrder;
-                    
-                    // 独立计算每个 SubCanvas 的 Distance
-                    m_FinalDistance = distance + distanceStep;
-                    canvas.planeDistance = m_FinalDistance;
-                }
-            }
+                if (this == null || Time.unscaledTime < nextClickTime) return;
+                nextClickTime = Time.unscaledTime + interval;
+                onClick();
+            });
         }
+
         /// <summary>
         /// 检查或创建点击遮罩
         /// 遮罩将挂载到第一个子 Canvas 节点下
@@ -257,7 +261,7 @@ namespace Game.Runtime.Hotfix
 
             Button btn = m_MaskNode.GetComponent<Button>();
             btn.transition = Selectable.Transition.None;
-            btn.onClick.AddListener(() =>
+            BindClick(btn, () =>
             {
                 if (!string.IsNullOrEmpty(Key))
                 {

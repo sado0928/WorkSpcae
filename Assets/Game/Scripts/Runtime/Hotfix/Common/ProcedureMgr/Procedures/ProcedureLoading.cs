@@ -4,8 +4,8 @@ namespace Game.Runtime.Hotfix
 {
     public class ProcedureLoading : ProcedureBase
     {
+        private bool m_Destroyed;
         private float m_Progress;
-        private bool m_IsLoadingScene; // 加载场景中
         private bool m_IsSceneLoaded; // 场景加载完毕
         
         // 假进度参数
@@ -16,7 +16,6 @@ namespace Game.Runtime.Hotfix
         {
             Debug.Log("[ProcedureLoading] Enter Loading...");
             m_Progress = 0f;
-            m_IsLoadingScene = false;
             m_IsSceneLoaded = false;
             
             Global.gApp.gDispatcherMgr.AddEventListener<bool>(EventDefine.LoadingFinish,OnLoadingFinish);
@@ -24,13 +23,17 @@ namespace Game.Runtime.Hotfix
             // 1. 打开 Loading UI，并等待其加载完成
             Global.gApp.gUIMgr.OpenUIAsync<LoadingUI>(UIDefine.LoadingUI).SetCallback((ui) =>
             {
+                // 遮罩加载失败时仍可继续切场景，应用销毁期间不再启动加载。
+                if (m_Destroyed) return;
                 // UI 加载完毕，进度设为 0
-                if (ui != null) ui.SetProgress(0f);
+                if (ui != null) ui.ResetProgress();
 
                 // 2. 只有当遮罩(LoadingUI)盖住屏幕后，才开始加载过渡场景
-                Global.gApp.gResMgr.LoadSceneAsync(Config.Path, ResTypeByScene.Global, () =>
+                Global.gApp.gResMgr.LoadSceneAsync(Config?.Path, ResTypeByScene.Global, success =>
                 {
-                    // Loading 场景加载完毕，开始异步加载目标场景
+                    if (m_Destroyed) return;
+                    // 过渡场景只用于卸载旧场景，失败时仍可直接加载目标。
+                    if (!success) Debug.LogWarning("[ProcedureLoading] 跳过不可用的过渡场景。");
                     LoadTargetScene();
                 });
             });
@@ -41,28 +44,45 @@ namespace Game.Runtime.Hotfix
             string targetKey = Global.gApp.gProcedureMgr.TargetProcedureKey;
             ProcedureConfig targetConfig = ProcedureDefine.GetProcedureConfig(targetKey);
 
+            // 开始加载目标场景，配置失效与资源加载失败走同一个恢复入口。
             if (targetConfig == null)
             {
                 Debug.LogError($"[ProcedureLoading] Target config not found for: {targetKey}");
-                // 强制结束防卡死
+                OnTargetLoaded(false);
+                return;
+            }
+            Global.gApp.gResMgr.LoadSceneAsync(targetConfig.Path, targetConfig.ResTypeByScene, OnTargetLoaded);
+        }
+
+        private void OnTargetLoaded(bool success)
+        {
+            if (m_Destroyed) return;
+            if (success)
+            {
                 m_IsSceneLoaded = true;
                 return;
             }
 
-            m_IsLoadingScene = true;
-            // 开始加载目标场景
-            Global.gApp.gResMgr.LoadSceneAsync(targetConfig.Path, targetConfig.ResTypeByScene, () =>
+            var app = Global.gApp;
+            if (app.gProcedureMgr.TryReturnToMain())
             {
-                m_IsSceneLoaded = true;
-            });
+                LoadTargetScene();
+                return;
+            }
+
+            app.gDispatcherMgr.RemoveEventListener<bool>(EventDefine.LoadingFinish, OnLoadingFinish);
+            var ui = app.gUIMgr.GetUI<LoadingUI>(UIDefine.LoadingUI);
+            if (ui != null) ui.ShowRetry();
         }
 
         public override void OnUpdate(float dt)
         {
-            // 1. 模拟假进度 (0 -> 0.9)
+            if (Global.gApp.gProcedureMgr.TargetProcedureKey == null) return;
+            // 1. 模拟假进度 (0 -> 0.98)
             if (m_Progress < m_FakeProgressTarget)
             {
-                m_Progress += dt / m_FakeProgressSpeed;
+                // 暂停游戏时也能完成场景切换。
+                m_Progress += Time.unscaledDeltaTime / m_FakeProgressSpeed;
                 if (m_Progress > m_FakeProgressTarget) m_Progress = m_FakeProgressTarget;
             }
 
@@ -70,27 +90,17 @@ namespace Game.Runtime.Hotfix
             if (m_IsSceneLoaded && m_Progress >= m_FakeProgressTarget)
             {
                 m_Progress = 1.0f;
-                FinishLoading();
             }
 
-            // 更新 LoadingUI 进度条
+            // 先更新进度，进入目标流程时可能立即关闭遮罩。
             LoadingUI loadingUI = Global.gApp.gUIMgr.GetUI<LoadingUI>(UIDefine.LoadingUI);
             if (loadingUI != null)
             {
                 loadingUI.SetProgress(m_Progress);
             }
+            if (m_Progress >= 1f) Global.gApp.gProcedureMgr.OnLoadingComplete();
         }
         
-        private void FinishLoading()
-        {
-            // 防止重复调用
-            if (!m_IsLoadingScene) return;
-            m_IsLoadingScene = false;
-
-            // 通知管理器加载完成，切换到目标状态
-            Global.gApp.gProcedureMgr.OnLoadingComplete();
-        }
-
         private void OnLoadingFinish(bool isFinish)
         {
             // 关闭 Loading UI
@@ -105,6 +115,8 @@ namespace Game.Runtime.Hotfix
         
         public override void OnDestroy()
         {
+            m_Destroyed = true;
+            Global.gApp.gDispatcherMgr.RemoveEventListener<bool>(EventDefine.LoadingFinish, OnLoadingFinish);
         }
     }
 }

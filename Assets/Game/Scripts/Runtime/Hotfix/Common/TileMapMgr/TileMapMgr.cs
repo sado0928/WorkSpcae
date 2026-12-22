@@ -33,6 +33,7 @@ namespace Game.Runtime.Hotfix
                 }
             }
             
+            ReleaseTiles();
             for (int i = 0; i < 47; i++)
             {
                 string path = $"{startAssetPath}_{i}";
@@ -46,6 +47,23 @@ namespace Game.Runtime.Hotfix
                 {
                     Debug.LogError($"[TileMapMgr] 瓦片资源加载失败: {path}");
                 }
+            }
+        }
+
+        public void ReleaseTiles()
+        {
+            // 只解除本模块持有的瓦片，不清空地图中其他来源的内容。
+            if (m_TileMap != null)
+            {
+                foreach (var tile in m_BlobTiles)
+                {
+                    if (tile != null && m_TileMap.ContainsTile(tile)) m_TileMap.SwapTile(tile, null);
+                }
+            }
+            for (int i = 0; i < m_BlobTiles.Length; i++)
+            {
+                Global.gApp.gResMgr.ReleaseAsset(m_BlobTiles[i]);
+                m_BlobTiles[i] = null;
             }
         }
 

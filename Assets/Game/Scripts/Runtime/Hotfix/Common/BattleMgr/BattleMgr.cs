@@ -46,6 +46,7 @@ namespace Game.Runtime.Hotfix
             m_Quadtree = new Quadtree<EntityBase>(0, m_CameraCtrl.m_ViewportAABB);
             Global.gApp.gEntityMgr.CreateEntity<EntityHero>("Prefabs/Hero/1001/Hero1001",EntityType.Hero).SetCallback((entity) =>
             {
+                if (entity == null) return;
                 entity.SetData(Tbhero.Data.Get(1001));
                 var playerCtrl = entity.gameObject.GetComponent<Player_Ctrl>();
                 if (playerCtrl == null) m_PlayerCtrl = entity.gameObject.AddComponent<Player_Ctrl>();
@@ -110,6 +111,7 @@ namespace Game.Runtime.Hotfix
                 Vector2 randomPos = new Vector2(randX, randY);
                 Global.gApp.gEntityMgr.CreateEntity<EntityMonster>("Prefabs/Monster/1001/Monster1001", EntityType.Monster).SetCallback(entity =>
                 {
+                    if (entity == null) return;
                     entity.SetData(Tbmonster.Data.Get(1001));
                     entity.OnSetPosition(randomPos);
                     m_BattleEntityDic.Add(entity.m_EntityId,entity);

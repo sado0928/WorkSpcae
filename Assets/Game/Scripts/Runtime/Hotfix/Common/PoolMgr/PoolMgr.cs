@@ -14,27 +14,14 @@ namespace Game.Runtime.Hotfix
     /// </summary>
     public class PoolMgr
     {
-        // 等待回调的任务结构
-        private struct SpawnTask
-        {
-            public Type ComponentType;
-            public Action<GameObject> Callback;
-        }
+        // 同一路径按域和请求的组件类型复用，避免拿到不兼容的实例。
+        private readonly Dictionary<(ResTypeByScene Scope, string Path, Type ComponentType), Stack<GameObject>> m_PoolIdleQueues = new();
+        private readonly Dictionary<(ResTypeByScene Scope, string Path, Type ComponentType), List<GameObject>> m_PoolActiveLists = new();
 
-        // 闲置对象池：Key (资源路径) -> 闲置对象堆栈
-        private Dictionary<string, Stack<GameObject>> m_PoolIdleQueues = new Dictionary<string, Stack<GameObject>>();
-        
-        // 活跃对象池：Key -> 活跃对象列表
-        private Dictionary<string, List<GameObject>> m_PoolActiveLists = new Dictionary<string, List<GameObject>>();
-        
         // 场景根节点容器
         private Dictionary<ResTypeByScene, Transform> m_SceneRoots = new Dictionary<ResTypeByScene, Transform>();
 
-        // 正在加载中的资源 Key 集
-        private HashSet<string> m_LoadingPools = new HashSet<string>();
-        
-        // 并发加载时的回调等待队列
-        private Dictionary<string, List<SpawnTask>> m_WaitingTasks = new Dictionary<string, List<SpawnTask>>();
+        private bool m_Destroyed;
 
         public PoolMgr()
         {
@@ -69,62 +56,44 @@ namespace Game.Runtime.Hotfix
         /// </summary>
         private void InternalSpawn(string key, Type componentType, Action<GameObject> callback)
         {
-            if (string.IsNullOrEmpty(key) || callback == null) return;
-
-            // 1. 优先从闲置池获取
-            if (m_PoolIdleQueues.TryGetValue(key, out var idleQueue) && idleQueue.Count > 0)
+            if (string.IsNullOrEmpty(key) || m_Destroyed || componentType.IsAbstract)
             {
-                GameObject go = idleQueue.Pop();
-                if (go != null)
-                {
-                    ActivateInstance(key, go, callback);
-                    return;
-                }
-            }
-            
-            // 2. 处理并发加载请求
-            if (m_LoadingPools.Contains(key))
-            {
-                if (!m_WaitingTasks.ContainsKey(key)) m_WaitingTasks[key] = new List<SpawnTask>();
-                m_WaitingTasks[key].Add(new SpawnTask { ComponentType = componentType, Callback = callback });
+                callback(null);
                 return;
             }
 
-            // 3. 联动 ResMgr 加载 Prefab
-            m_LoadingPools.Add(key);
-            
-            bool isGlobalScope = Global.gApp.gResMgr.CurrentTypeBySceneType == ResTypeByScene.Global;
-            
-            Global.gApp.gResMgr.LoadPrefabAsync(key, (prefab) =>
+            var res = Global.gApp.gResMgr;
+            var scope = res.CurrentTypeBySceneType;
+            if (res.IsChangingScene && scope != ResTypeByScene.Global)
             {
-                // 没有预设直接报错
-                if (prefab == null)
-                {
-                    callback?.Invoke(null);
-                    return;
-                }
+                callback(null);
+                return;
+            }
 
-                // 这里被清空了，说明资源加载完成但实例化之前已经取消了加载
-                if (!m_LoadingPools.Contains(key))
+            // 1. 优先从闲置池获取
+            if (m_PoolIdleQueues.TryGetValue((scope, key, componentType), out var idleQueue))
+            {
+                while (idleQueue.Count > 0)
                 {
-                    Global.gApp.gResMgr.Destroy(prefab);
+                    var go = idleQueue.Pop();
+                    if (go == null) continue;
+                    ActivateInstance(key, componentType, go, callback);
                     return;
                 }
-                m_LoadingPools.Remove(key);
-                // 实例化
+            }
+
+            // 2. 并发请求共享 ResMgr 的一次加载，每个请求单独实例化或返回失败。
+            var root = GetOrCreateSceneRoot(scope);
+            res.LoadPrefabAsync(key, prefab =>
+            {
+                if (m_Destroyed || prefab == null || scope != res.CurrentTypeBySceneType ||
+                    !m_SceneRoots.TryGetValue(scope, out var current) || current != root)
+                {
+                    callback(null);
+                    return;
+                }
                 CreateInstance(key, componentType, prefab, callback);
-
-                // 处理等待队列中的任务
-                if (m_WaitingTasks.TryGetValue(key, out var taskList))
-                {
-                    foreach (var task in taskList)
-                    {
-                        CreateInstance(key, task.ComponentType, prefab, task.Callback);
-                    }
-                    m_WaitingTasks.Remove(key);
-                }
-
-            }, isGlobalScope);
+            });
         }
 
         /// <summary>
@@ -137,7 +106,10 @@ namespace Game.Runtime.Hotfix
             PoolItem poolItem = go.GetComponent<PoolItem>();
             if (poolItem != null)
             {
-                string key = poolItem.AssetPath;
+                var poolBase = go.GetComponent<PoolBase>();
+                if (poolBase == null) return;
+                var scope = poolBase.ResTypeByScene;
+                var key = (scope, poolItem.AssetPath, poolItem.ComponentType);
                 if (m_PoolActiveLists.TryGetValue(key, out var activeList))
                 {
                     if (activeList.Contains(go))
@@ -148,12 +120,9 @@ namespace Game.Runtime.Hotfix
                         m_PoolIdleQueues[key].Push(go);
 
                         // 根据 PoolBase 场景域归还至对应的根节点
-                        var poolBase = go.GetComponent<PoolBase>();
-                        ResTypeByScene scope = poolBase != null ? poolBase.ResTypeByScene : ResTypeByScene.Global;
-                        
                         go.transform.SetParent(GetOrCreateSceneRoot(scope), false);
                         
-                        if (poolBase != null) poolBase.InternalOnDespawn();
+                        poolBase.InternalOnDespawn();
                     }
                 }
             }
@@ -172,6 +141,15 @@ namespace Game.Runtime.Hotfix
             ResTypeByScene currentScope = Global.gApp.gResMgr.CurrentTypeBySceneType;
             Transform parent = GetOrCreateSceneRoot(currentScope);
             
+            // 一个实例只有一个池生命周期，预挂脚本不兼容时禁止再挂第二个。
+            var existing = prefab.GetComponent<PoolBase>();
+            if (existing != null && !componentType.IsInstanceOfType(existing))
+            {
+                Debug.LogError($"[PoolMgr] {key} 已挂载 {existing.GetType().Name}，无法作为 {componentType.Name} 使用。");
+                callback(null);
+                return;
+            }
+
             // 联动 ResMgr 实例化
             GameObject go = Global.gApp.gResMgr.Instantiate(prefab, parent);
             
@@ -179,6 +157,7 @@ namespace Game.Runtime.Hotfix
             var poolItem = go.GetComponent<PoolItem>();
             if (poolItem == null) poolItem = go.AddComponent<PoolItem>();
             poolItem.AssetPath = key;
+            poolItem.ComponentType = componentType;
 
             // 核心修复：根据泛型类型动态挂载组件，而不是添加抽象类
             var poolBase = go.GetComponent(componentType) as PoolBase;
@@ -193,19 +172,23 @@ namespace Game.Runtime.Hotfix
             }
             else
             {
+                Global.gApp.gResMgr.Destroy(go);
+                callback(null);
                 Debug.LogError($"[PoolMgr] Failed to attach component of type {componentType.Name} to {go.name}. Make sure it inherits from PoolBase.");
+                return;
             }
 
-            ActivateInstance(key, go, callback);
+            ActivateInstance(key, componentType, go, callback);
         }
 
-        private void ActivateInstance(string key, GameObject go, Action<GameObject> callback)
+        private void ActivateInstance(string path, Type componentType, GameObject go, Action<GameObject> callback)
         {
+            var poolBase = go.GetComponent<PoolBase>();
+            var key = (poolBase.ResTypeByScene, path, componentType);
             if (!m_PoolActiveLists.ContainsKey(key)) m_PoolActiveLists[key] = new List<GameObject>();
             m_PoolActiveLists[key].Add(go);
             
-            var poolBase = go.GetComponent<PoolBase>();
-            if (poolBase != null) poolBase.InternalOnSpawn();
+            poolBase.InternalOnSpawn();
 
             callback?.Invoke(go);
         }
@@ -216,48 +199,33 @@ namespace Game.Runtime.Hotfix
 
         private void OnLoadingScene(ResTypeByScene lastScene, ResTypeByScene nextScene)
         {
+            if (lastScene == nextScene || lastScene == ResTypeByScene.Global) return;
             ClearScenePool(lastScene);
         }
 
         public void ClearScenePool(ResTypeByScene scope)
         {
-            // 清理闲置池
-            List<string> idleKeysToRemove = new List<string>();
-            foreach (var kv in m_PoolIdleQueues)
+            // 已挂到常驻节点的活跃对象也要先通知业务回收，停止特效和定时器。
+            foreach (var key in new List<(ResTypeByScene Scope, string Path, Type ComponentType)>(m_PoolActiveLists.Keys))
             {
-                var stack = kv.Value;
-                if (stack.Count > 0)
+                if (key.Scope != scope) continue;
+                var active = m_PoolActiveLists[key];
+                m_PoolActiveLists.Remove(key);
+                foreach (var go in active)
                 {
-                    var firstGo = stack.Peek();
-                    var poolBase = firstGo != null ? firstGo.GetComponent<PoolBase>() : null;
-                    if (poolBase != null && poolBase.ResTypeByScene == scope)
-                    {
-                        foreach (var go in stack) if (go) Global.gApp.gResMgr.Destroy(go);
-                        stack.Clear();
-                        idleKeysToRemove.Add(kv.Key);
-                    }
+                    if (go == null) continue;
+                    go.GetComponent<PoolBase>().InternalOnDespawn();
+                    Global.gApp.gResMgr.Destroy(go);
                 }
             }
-            foreach (var key in idleKeysToRemove) m_PoolIdleQueues.Remove(key);
 
-            // 清理活跃池? 活跃池子不应该被管理 应该被所有应用到的模块管理
-            // List<string> activeKeysToRemove = new List<string>();
-            // foreach (var kv in m_PoolActiveLists)
-            // {
-            //     var list = kv.Value;
-            //     if (list.Count > 0)
-            //     {
-            //         var firstGo = list[0];
-            //         var poolBase = firstGo != null ? firstGo.GetComponent<PoolBase>() : null;
-            //         if (poolBase != null && poolBase.ResTypeByScene == scope)
-            //         {
-            //             foreach (var go in list) if (go) Global.gApp.gResMgr.Destroy(go);
-            //             list.Clear();
-            //             activeKeysToRemove.Add(kv.Key);
-            //         }
-            //     }
-            // }
-            // foreach (var key in activeKeysToRemove) m_PoolActiveLists.Remove(key);
+            // 清理闲置池
+            foreach (var key in new List<(ResTypeByScene Scope, string Path, Type ComponentType)>(m_PoolIdleQueues.Keys))
+            {
+                if (key.Scope != scope) continue;
+                foreach (var go in m_PoolIdleQueues[key]) Global.gApp.gResMgr.Destroy(go);
+                m_PoolIdleQueues.Remove(key);
+            }
 
             // 销毁物理根节点
             if (m_SceneRoots.TryGetValue(scope, out var root))
@@ -285,17 +253,8 @@ namespace Game.Runtime.Hotfix
         {
             Global.gApp.gDispatcherMgr.RemoveEventListener<ResTypeByScene, ResTypeByScene>(EventDefine.LoadingScene, OnLoadingScene);
             
-            foreach (var queue in m_PoolIdleQueues.Values) foreach (var go in queue) if (go) Global.gApp.gResMgr.Destroy(go);
-            m_PoolIdleQueues.Clear();
-
-            foreach (var list in m_PoolActiveLists.Values) foreach (var go in list) if (go) Global.gApp.gResMgr.Destroy(go);
-            m_PoolActiveLists.Clear();
-
-            foreach (var root in m_SceneRoots.Values) if (root != null) Global.gApp.gResMgr.Destroy(root.gameObject);
-            m_SceneRoots.Clear();
-            
-            m_LoadingPools.Clear();
-            m_WaitingTasks.Clear();
+            m_Destroyed = true;
+            foreach (var scope in new List<ResTypeByScene>(m_SceneRoots.Keys)) ClearScenePool(scope);
         }
     }
 }

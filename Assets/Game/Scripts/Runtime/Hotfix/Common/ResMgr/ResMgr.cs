@@ -1,34 +1,42 @@
 using System;
 using System.Collections.Generic;
-using TMPro;
 using UnityEngine;
 using UnityEngine.AddressableAssets;
 using UnityEngine.ResourceManagement.AsyncOperations;
 using UnityEngine.U2D;
+using UnityEngine.ResourceManagement.ResourceProviders;
+using UnityEngine.SceneManagement;
 
 namespace Game.Runtime.Hotfix
 {
     /// <summary>
     /// 资源管理器
     /// 职责：统一负责基于 Addressables 的资源加载与卸载。
-    /// 特色：
-    /// 1. 严格的生命周期控制：所有资源（Prefab/纹理/音频）都归属于特定的 ResTypeByScene 域。
-    /// 2. 统一缓存：不再区分资源类型，统一管理 UnityEngine.Object。
+    /// Prefab 按域缓存，其他资源由使用者配对释放。
     /// </summary>
-    public class ResMgr
+    public class ResMgr : IUpdate
     {
         private Dictionary<ResType, string> m_ResTypeFormatDic;
-        
-        // --- 统一缓存管理 ---
-        // Key1: 场景域 (Global, Level1...)
-        // Key2: 资源路径 (Addressable Name/Path)
-        // Value: 资源对象 (UnityEngine.Object)
-        private Dictionary<ResTypeByScene, Dictionary<string, UnityEngine.Object>> m_CacheDic;
+
+        // UI 可提前卸载，不能借用对象池或其他域的引用。每个条目只加载一次。
+        private sealed class PrefabEntry
+        {
+            public AsyncOperationHandle<GameObject> Handle;
+        }
+
+        private readonly Dictionary<(ResTypeByScene Scope, string Address, string UIKey), PrefabEntry> m_Prefabs = new();
+        private readonly Queue<(int Frame, AsyncOperationHandle Handle)> m_PendingReleases = new();
+        private readonly HashSet<ResBase> m_BindingOwners = new();
+        private readonly List<Component> m_DestroyedTargets = new();
+        private float m_NextBindingCheck;
+        private bool m_Destroyed;
 
         /// <summary>
         /// 当前资源加载所属的场景域
         /// </summary>
         public ResTypeByScene CurrentTypeBySceneType { get; private set; } = ResTypeByScene.Global;
+
+        internal bool IsChangingScene { get; private set; }
 
         public ResMgr()
         {
@@ -44,146 +52,178 @@ namespace Game.Runtime.Hotfix
                 { ResType.Material, "{0}.mat" },
                 { ResType.Scenes, "{0}.unity" }
             };
-
-            // 初始化各场景域的缓存池
-            m_CacheDic = new Dictionary<ResTypeByScene, Dictionary<string, UnityEngine.Object>>();
-            foreach (ResTypeByScene type in Enum.GetValues(typeof(ResTypeByScene)))
-            {
-                m_CacheDic[type] = new Dictionary<string, UnityEngine.Object>();
-            }
         }
 
-        
         public virtual void OnDestroy()
         {
+            m_Destroyed = true;
+            m_BindingOwners.Clear();
+            ClearAll();
+            ReleasePendingPrefabs();
             UnLoadAssets();
         }
-        
+
         private string GetAddress(string path, ResType resType)
         {
+            // RawImage 可传入完整的图片地址，兼容无后缀路径的 .asset 规则。
+            if (resType == ResType.Asset && System.IO.Path.HasExtension(path)) return path;
             if (m_ResTypeFormatDic.TryGetValue(resType, out string format))
                 return string.Format(format, path);
             return path;
         }
 
         /// <summary>
-        /// 通用加载接口
+        /// 同步加载。Prefab 由域持有，其他资源每次成功加载都要调用一次 ReleaseAsset。
         /// </summary>
-        /// <typeparam name="T">资源类型</typeparam>
-        /// <param name="path">资源路径</param>
-        /// <param name="resType">资源后缀类型</param>
-        /// <param name="forceGlobal">是否强制加载到 Global 域（即使当前处于 Level 域）</param>
-        /// <returns></returns>
         public T LoadAsset<T>(string path, ResType resType, bool forceGlobal = false) where T : UnityEngine.Object
         {
-            // 确定目标缓存域：如果强制Global，则存入Global，否则存入当前场景域
-            ResTypeByScene targetScope = forceGlobal ? ResTypeByScene.Global : CurrentTypeBySceneType;
-
-            // 1. 检查目标域缓存
-            if (m_CacheDic[targetScope].TryGetValue(path, out UnityEngine.Object cachedObj))
+            if (m_Destroyed) return null;
+            if (resType == ResType.Prefab)
             {
-                if (cachedObj is T result) return result;
-                Debug.LogWarning($"[ResMgr] Path {path} cached but type mismatch. Expected {typeof(T)}, got {cachedObj?.GetType()}");
+                return LoadPrefab(path, forceGlobal) as T;
             }
 
-            // 2. 如果目标域不是 Global，尝试去 Global 域找一下（防止重复加载通用资源）
-            if (targetScope != ResTypeByScene.Global)
-            {
-                if (m_CacheDic[ResTypeByScene.Global].TryGetValue(path, out UnityEngine.Object globalObj))
-                {
-                    // 找到了，直接返回，不移动所有权，它仍然属于 Global
-                    return globalObj as T;
-                }
-            }
+            var handle = LoadHandle<T>(path, resType);
+            T asset = handle.WaitForCompletion();
+            if (asset != null && handle.Status == AsyncOperationStatus.Succeeded) return asset;
 
-            // 3. 真正加载 (同步等待)
-            string address = GetAddress(path, resType);
-            var op = Addressables.LoadAssetAsync<T>(address);
-            T asset = op.WaitForCompletion();
-
-            // 4. 存入缓存
-            if (op.Status == AsyncOperationStatus.Succeeded && asset != null)
-            {
-                m_CacheDic[targetScope][path] = asset;
-                return asset;
-            }
-            
-            Debug.LogError($"[ResMgr] Load failed: {address}");
+            Release(handle);
+            Debug.LogError($"[ResMgr] Load failed: {path}");
             return null;
         }
 
         /// <summary>
-        /// 通用异步加载接口
+        /// 通用异步加载接口。失败由管理器释放，成功后由调用方接管。
         /// </summary>
         public void LoadAssetAsync<T>(string path, ResType resType, Action<T> callback, bool forceGlobal = false) where T : UnityEngine.Object
         {
             if (callback == null) return;
-
-            ResTypeByScene targetScope = forceGlobal ? ResTypeByScene.Global : CurrentTypeBySceneType;
-
-            // 1. 检查目标域缓存
-            if (m_CacheDic[targetScope].TryGetValue(path, out UnityEngine.Object cachedObj))
+            if (m_Destroyed)
             {
-                if (cachedObj is T result)
-                {
-                    callback(result);
-                    return;
-                }
+                callback(null);
+                return;
+            }
+            if (resType == ResType.Prefab)
+            {
+                LoadPrefabAsync(path, prefab => callback(prefab as T), forceGlobal);
+                return;
             }
 
-            // 2. 检查 Global 域缓存
-            if (targetScope != ResTypeByScene.Global)
+            LoadHandle<T>(path, resType).Completed += op =>
             {
-                if (m_CacheDic[ResTypeByScene.Global].TryGetValue(path, out UnityEngine.Object globalObj))
+                if (!m_Destroyed && op.Status == AsyncOperationStatus.Succeeded && op.Result != null)
                 {
-                    callback(globalObj as T);
-                    return;
-                }
-            }
-
-            // 3. 真正异步加载
-            string address = GetAddress(path, resType);
-            Addressables.LoadAssetAsync<T>(address).Completed += (op) =>
-            {
-                if (op.Status == AsyncOperationStatus.Succeeded && op.Result != null)
-                {
-                    // 放入目标域缓存（由于是异步，需再次判断防止并发冲突）
-                    if (!m_CacheDic[targetScope].ContainsKey(path))
-                    {
-                        m_CacheDic[targetScope][path] = op.Result;
-                    }
-                    else
-                    {
-                        // 必须释放掉本次加载产生的引用，否则会导致 Addressables 引用计数泄露，资源永远无法卸载。
-                        Addressables.Release(op.Result);
-                    }
                     callback(op.Result);
+                    return;
                 }
-                else
-                {
-                    Debug.LogError($"[ResMgr] Async Load failed: {address}");
-                    callback(null);
-                }
+
+                Release(op);
+                callback(null);
             };
         }
 
-        /// <summary>
-        /// 手动卸载指定资源 非底层禁止调用
-        /// </summary>
-        public void UnloadAsset(string path, ResTypeByScene? scope = null)
+        // 动态绑定直接持有本次加载的句柄，避免通过路径猜测应该释放哪一次加载。
+        internal AsyncOperationHandle<T> LoadHandle<T>(string path, ResType type) where T : UnityEngine.Object
         {
-            // 如果未指定域，优先在当前域找，找不到去 Global 找
-            if (scope == null)
+            return Addressables.LoadAssetAsync<T>(GetAddress(path, type));
+        }
+
+        internal static void Release(AsyncOperationHandle handle)
+        {
+            if (handle.IsValid()) Addressables.Release(handle);
+        }
+
+        public void ReleaseAsset(UnityEngine.Object asset)
+        {
+            if (asset is GameObject)
             {
-                if (UnloadAssetFromScene(path, CurrentTypeBySceneType)) return;
-                if (CurrentTypeBySceneType != ResTypeByScene.Global)
-                {
-                    UnloadAssetFromScene(path, ResTypeByScene.Global);
-                }
+                Debug.LogError("[ResMgr] Prefab 由缓存域持有，请勿直接释放。");
+                return;
             }
-            else
+            if (asset != null) Addressables.Release(asset);
+        }
+
+        private PrefabEntry GetPrefab((ResTypeByScene Scope, string Address, string UIKey) key)
+        {
+            if (!m_Prefabs.TryGetValue(key, out var entry))
             {
-                UnloadAssetFromScene(path, scope.Value);
+                entry = new PrefabEntry { Handle = Addressables.LoadAssetAsync<GameObject>(key.Address) };
+                m_Prefabs.Add(key, entry);
+            }
+            return entry;
+        }
+
+        // 清域后即使同一地址重新加载，旧请求也不能使用新条目的资源。
+        private GameObject FinishPrefab((ResTypeByScene Scope, string Address, string UIKey) key, PrefabEntry entry)
+        {
+            if (!m_Prefabs.TryGetValue(key, out var current) || current != entry) return null;
+            if (entry.Handle.Status == AsyncOperationStatus.Succeeded && entry.Handle.Result != null)
+            {
+                return entry.Handle.Result;
+            }
+
+            m_Prefabs.Remove(key);
+            Release(entry.Handle);
+            Debug.LogError($"[ResMgr] Failed to load prefab: {key.Address}");
+            return null;
+        }
+
+        internal void LoadPrefabAsync(string path, Action<GameObject> callback, ResTypeByScene scope, string uiKey)
+        {
+            if (callback == null) return;
+            if (m_Destroyed)
+            {
+                callback(null);
+                return;
+            }
+
+            var key = (scope, GetAddress(path, ResType.Prefab), uiKey);
+            var entry = GetPrefab(key);
+            if (entry.Handle.IsDone)
+            {
+                callback(FinishPrefab(key, entry));
+                return;
+            }
+            entry.Handle.Completed += _ => callback(FinishPrefab(key, entry));
+        }
+
+        // 仅 UI 可以按 Key 提前卸载。普通 Prefab 可能仍被池中实例使用。
+        internal void UnloadUIPrefab(string path, ResTypeByScene scope, string uiKey)
+        {
+            if (string.IsNullOrEmpty(uiKey)) return;
+            var key = (scope, GetAddress(path, ResType.Prefab), uiKey);
+            if (!m_Prefabs.TryGetValue(key, out var entry)) return;
+            m_Prefabs.Remove(key);
+            ReleasePrefab(entry.Handle);
+        }
+
+        // Destroy 到帧末才生效。先移除缓存，下一帧再归还旧实例依赖的引用。
+        private void ReleasePrefab(AsyncOperationHandle<GameObject> handle)
+        {
+            m_PendingReleases.Enqueue((Time.frameCount, handle));
+        }
+
+        internal void TrackBindings(ResBase owner)
+        {
+            m_BindingOwners.Add(owner);
+        }
+
+        public void OnIUpdate(float dt)
+        {
+            ReleasePendingPrefabs();
+            // 仅扫描使用动态绑定的对象，暂停游戏时也能回收已销毁控件。
+            if (m_BindingOwners.Count == 0 || Time.unscaledTime < m_NextBindingCheck) return;
+            m_NextBindingCheck = Time.unscaledTime + 1f;
+            m_BindingOwners.RemoveWhere(owner => owner == null || !owner.PruneBindings(m_DestroyedTargets));
+        }
+
+        // 集中处理，退出时也能释放本帧已移出缓存的句柄。
+        private void ReleasePendingPrefabs()
+        {
+            while (m_PendingReleases.Count > 0)
+            {
+                if (!m_Destroyed && m_PendingReleases.Peek().Frame == Time.frameCount) break;
+                Release(m_PendingReleases.Dequeue().Handle);
             }
         }
 
@@ -196,74 +236,75 @@ namespace Game.Runtime.Hotfix
             GC.Collect();
         }
         
-        private bool UnloadAssetFromScene(string path, ResTypeByScene scene)
-        {
-            if (m_CacheDic[scene].TryGetValue(path, out UnityEngine.Object obj))
-            {
-                if (obj != null) Addressables.Release(obj);
-                m_CacheDic[scene].Remove(path);
-                Global.LogEditor($"卸载资源{obj.name}");
-                return true;
-            }
-            return false;
-        }
-
         /// <summary>
         /// 切换场景逻辑 (异步)
         /// </summary>
-        public void LoadSceneAsync(string scenePath, ResTypeByScene newSceneType, Action onComplete = null)
+        internal void LoadSceneAsync(string scenePath, ResTypeByScene newSceneType, Action<bool> onComplete)
         {
-            if (CurrentTypeBySceneType != ResTypeByScene.Global && CurrentTypeBySceneType != newSceneType)
+            if (m_Destroyed || IsChangingScene || string.IsNullOrWhiteSpace(scenePath))
             {
-                ClearSceneRes(CurrentTypeBySceneType);
+                onComplete(false);
+                return;
             }
-            
-            // 推送事件要切换场景了
-            Global.gApp.gDispatcherMgr.Dispatch(EventDefine.LoadingScene,CurrentTypeBySceneType,newSceneType);
 
-            CurrentTypeBySceneType = newSceneType;
-
+            var previous = CurrentTypeBySceneType;
             string address = GetAddress(scenePath, ResType.Scenes);
-            Addressables.LoadSceneAsync(address, UnityEngine.SceneManagement.LoadSceneMode.Single).Completed += (op) =>
+            IsChangingScene = true;
+            AsyncOperationHandle<SceneInstance> handle;
+            try
             {
-                if (op.Status == AsyncOperationStatus.Succeeded)
+                // Single 模式会销毁旧场景，先通知对象池停止特效和定时器。
+                Global.gApp.gDispatcherMgr.Dispatch(EventDefine.LoadingScene, previous, newSceneType);
+                handle = Addressables.LoadSceneAsync(address, LoadSceneMode.Single);
+            }
+            catch (Exception e)
+            {
+                IsChangingScene = false;
+                Debug.LogException(e);
+                onComplete(false);
+                return;
+            }
+
+            handle.Completed += op =>
+            {
+                IsChangingScene = false;
+                if (op.Status != AsyncOperationStatus.Succeeded)
                 {
-                    UnLoadAssets();
-                    onComplete?.Invoke();
-                }
-                else
-                {
+                    Release(op);
                     Debug.LogError($"[ResMgr] Async Load Scene failed: {address}");
+                    onComplete(false);
+                    return;
                 }
+
+                if (m_Destroyed)
+                {
+                    onComplete(false);
+                    return;
+                }
+
+                // 场景加载成功后才切换资源域，失败时保留原域的 Prefab。
+                CurrentTypeBySceneType = newSceneType;
+                if (previous != ResTypeByScene.Global && previous != newSceneType)
+                {
+                    ClearSceneRes(previous);
+                }
+                UnLoadAssets();
+                onComplete(true);
             };
         }
-        
-        /// <summary>
-        /// 清理指定资源域的所有资源
-        /// </summary>
-        public void ClearSceneRes(ResTypeByScene typeBySceneType)
-        {
-            if (typeBySceneType == ResTypeByScene.Global)
-            {
-                Debug.LogWarning("[ResMgr] Warning: Clearing Global cache! Make sure this is intended (e.g. Reboot).");
-            }
 
-            if (m_CacheDic.TryGetValue(typeBySceneType, out var subDic))
+        /// <summary>
+        /// 清理指定域，正在加载的旧请求也会失效。
+        /// </summary>
+        private void ClearSceneRes(ResTypeByScene typeBySceneType)
+        {
+            var keys = new List<(ResTypeByScene Scope, string Address, string UIKey)>(m_Prefabs.Keys);
+            foreach (var key in keys)
             {
-                int count = 0;
-                // 需要复制 Keys 列表，因为在遍历时会修改字典
-                var keys = new List<string>(subDic.Keys);
-                foreach (var key in keys)
-                {
-                    var obj = subDic[key];
-                    if (obj != null)
-                    {
-                        Addressables.Release(obj);
-                        count++;
-                    }
-                }
-                subDic.Clear();
-                Debug.Log($"[ResMgr] Cleared cache for scope [{typeBySceneType}]. Released {count} assets.");
+                if (key.Scope != typeBySceneType) continue;
+                var entry = m_Prefabs[key];
+                m_Prefabs.Remove(key);
+                ReleasePrefab(entry.Handle);
             }
         }
 
@@ -271,7 +312,12 @@ namespace Game.Runtime.Hotfix
 
         public GameObject LoadPrefab(string path, bool forceGlobal = false)
         {
-            return LoadAsset<GameObject>(path, ResType.Prefab, forceGlobal);
+            if (m_Destroyed) return null;
+            var scope = forceGlobal ? ResTypeByScene.Global : CurrentTypeBySceneType;
+            var key = (scope, GetAddress(path, ResType.Prefab), (string)null);
+            var entry = GetPrefab(key);
+            if (!entry.Handle.IsDone) entry.Handle.WaitForCompletion();
+            return FinishPrefab(key, entry);
         }
 
         public Sprite LoadSprite(string path, bool forceGlobal = false)
@@ -313,7 +359,8 @@ namespace Game.Runtime.Hotfix
 
         public void LoadPrefabAsync(string path, Action<GameObject> callback, bool forceGlobal = false)
         {
-            LoadAssetAsync<GameObject>(path, ResType.Prefab, callback, forceGlobal);
+            var scope = forceGlobal ? ResTypeByScene.Global : CurrentTypeBySceneType;
+            LoadPrefabAsync(path, callback, scope, null);
         }
 
         public void LoadSpriteAsync(string path, Action<Sprite> callback, bool forceGlobal = false)
@@ -348,7 +395,7 @@ namespace Game.Runtime.Hotfix
         
         public void LoadTextAssetAsync(string path, Action<TextAsset> callback, bool forceGlobal = false)
         {
-            LoadAssetAsync<TextAsset>(path, ResType.Asset, callback, forceGlobal);
+            LoadAssetAsync<TextAsset>(path, ResType.Bytes, callback, forceGlobal);
         }
         
         /// <summary>
@@ -388,7 +435,7 @@ namespace Game.Runtime.Hotfix
         /// <summary>
         /// 重启游戏时彻底清理
         /// </summary>
-        public void ClearAll()
+        private void ClearAll()
         {
             foreach (ResTypeByScene type in Enum.GetValues(typeof(ResTypeByScene)))
             {

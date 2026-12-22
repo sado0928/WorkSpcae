@@ -10,7 +10,8 @@ namespace Game.Runtime.Hotfix
     /// </summary>
     public class PoolItem : MonoBehaviour
     {
-        public string AssetPath { get; set; }
+        public string AssetPath { get; internal set; }
+        internal Type ComponentType { get; set; }
     }
     
     /// <summary>
@@ -34,7 +35,7 @@ namespace Game.Runtime.Hotfix
         public void SetCallback(Action<T> callback)
         {
             m_OnComplete = callback;
-            if (m_IsDone && m_Result != null)
+            if (m_IsDone)
             {
                 m_OnComplete?.Invoke(m_Result);
                 m_OnComplete = null; // 触发一次后清空，避免重复
@@ -43,10 +44,12 @@ namespace Game.Runtime.Hotfix
 
         public void Complete(T result)
         {
+            if (m_IsDone) return;
             m_Result = result;
             m_IsDone = true;
-            m_OnComplete?.Invoke(m_Result);
+            var callback = m_OnComplete;
             m_OnComplete = null;
+            callback?.Invoke(m_Result);
         }
     }
 

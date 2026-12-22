@@ -61,6 +61,7 @@ namespace Game.Runtime.Hotfix
         
         public void OnIUpdate(float dt)
         {
+            gResMgr?.OnIUpdate(dt);
             if (gTimerMgr != null) gTimerMgr.OnIUpdate(dt);
             if (gFrameTimerMgr != null) gFrameTimerMgr.OnIUpdate(dt);
             if (gUIMgr != null) gUIMgr.OnIUpdate(dt);
@@ -74,13 +75,14 @@ namespace Game.Runtime.Hotfix
 
         public void OnDestroy()
         {
-           
-            if (gPoolMgr != null) gPoolMgr.OnDestroy();
+            gProcedureMgr?.OnDestroy();
+            gUIMgr?.OnDestroy();
+            gTileMapMgr?.ReleaseTiles();
             if (gEffectMgr != null) gEffectMgr.OnDestroy();
             if (gBattleMgr != null) gBattleMgr.OnDestroy();
             if (gEntityMgr != null) gEntityMgr.OnDestroy();
+            if (gPoolMgr != null) gPoolMgr.OnDestroy();
             
-            if (gProcedureMgr != null) gProcedureMgr.OnDestroy();
             if (gAudioMgr != null) gAudioMgr.OnDestroy();
             if (gResMgr != null) gResMgr.OnDestroy();
         

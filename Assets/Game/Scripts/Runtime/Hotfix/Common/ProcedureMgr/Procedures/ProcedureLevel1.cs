@@ -25,6 +25,8 @@ namespace Game.Runtime.Hotfix
 
         public override void OnLeave()
         {
+            Global.gApp.gUIMgr.CloseAll();
+            Global.gApp.gTileMapMgr.ReleaseTiles();
             Global.gApp.gBattleMgr.OnStopBattle();
             Global.gApp.gBattleMgr.m_WorldCamera.gameObject.SetActive(false);
         }

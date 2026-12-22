@@ -8,7 +8,9 @@ namespace Game.Runtime.Hotfix
         {
             Global.gApp.gUIMgr.OpenUIAsync<MainUI>(UIDefine.MainUI).SetCallback(ui =>
             {
-                Global.gApp.gDispatcherMgr.Dispatch(EventDefine.LoadingFinish,true);
+                // 失败或取消时也要结束遮罩并移除监听，避免影响下一次切场景。
+                Global.gApp.gDispatcherMgr.Dispatch(EventDefine.LoadingFinish, ui != null);
+                if (ui == null) return;
                 Global.gApp.gAudioMgr.PlayBGM(AudioDefine.MainBgm,false);
             });
         }
