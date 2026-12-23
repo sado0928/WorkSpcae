@@ -1,10 +1,13 @@
+using TMPro;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace Game.Runtime.Hotfix
 {
     public class ProcedureLoading : ProcedureBase
     {
         private bool m_Destroyed;
+        private GameObject m_RetryButton;
         private float m_Progress;
         private bool m_IsSceneLoaded; // 场景加载完毕
         
@@ -14,11 +17,12 @@ namespace Game.Runtime.Hotfix
         
         public override void OnEnter()
         {
+            RemoveRetryButton();
             Debug.Log("[ProcedureLoading] Enter Loading...");
             m_Progress = 0f;
             m_IsSceneLoaded = false;
             
-            Global.gApp.gDispatcherMgr.AddEventListener<bool>(EventDefine.LoadingFinish,OnLoadingFinish);
+            Global.gApp.gDispatcherMgr.AddEventListener<bool>(EventDefine.LoadingFinish, OnLoadingFinish);
             
             // 1. 打开 Loading UI，并等待其加载完成
             Global.gApp.gUIMgr.OpenUIAsync<LoadingUI>(UIDefine.LoadingUI).SetCallback((ui) =>
@@ -28,7 +32,7 @@ namespace Game.Runtime.Hotfix
                 // UI 加载完毕，进度设为 0
                 if (ui != null) ui.ResetProgress();
 
-                // 2. 只有当遮罩(LoadingUI)盖住屏幕后，才开始加载过渡场景
+                // 2. 等遮罩请求结束后再加载过渡场景，遮罩缺失时仍允许继续。
                 Global.gApp.gResMgr.LoadSceneAsync(Config?.Path, ResTypeByScene.Global, success =>
                 {
                     if (m_Destroyed) return;
@@ -70,9 +74,7 @@ namespace Game.Runtime.Hotfix
                 return;
             }
 
-            app.gDispatcherMgr.RemoveEventListener<bool>(EventDefine.LoadingFinish, OnLoadingFinish);
-            var ui = app.gUIMgr.GetUI<LoadingUI>(UIDefine.LoadingUI);
-            if (ui != null) ui.ShowRetry();
+            OnLoadingFinish(false);
         }
 
         public override void OnUpdate(float dt)
@@ -103,11 +105,54 @@ namespace Game.Runtime.Hotfix
         
         private void OnLoadingFinish(bool isFinish)
         {
-            // 关闭 Loading UI
-            Global.gApp.gUIMgr.CloseUI(UIDefine.LoadingUI);
-            Global.gApp.gDispatcherMgr.RemoveEventListener<bool>(EventDefine.LoadingFinish,OnLoadingFinish);
+            if (m_Destroyed) return;
+            var app = Global.gApp;
+            app.gDispatcherMgr.RemoveEventListener<bool>(EventDefine.LoadingFinish, OnLoadingFinish);
+            app.gProcedureMgr.FinishLoading(isFinish);
+            if (isFinish)
+            {
+                // 目标场景和关键 UI 都已就绪，关闭 Loading UI。
+                app.gUIMgr.CloseUI(UIDefine.LoadingUI);
+                return;
+            }
+
+            // 主场景或主界面加载失败时保留遮罩，点击后重新进入主流程。
+            var ui = app.gUIMgr.GetUI<LoadingUI>(UIDefine.LoadingUI);
+            if (ui != null)
+            {
+                ui.ShowRetry();
+                return;
+            }
+
+            // 两个 Prefab 都不可用时，直接在常驻 Canvas 上提供重试入口。
+            ShowRetryButton();
         }
-        
+
+        private void ShowRetryButton()
+        {
+            if (m_RetryButton != null) return;
+            var canvas = Global.gApp.gCanvas;
+            m_RetryButton = new GameObject("RetryButton", typeof(RectTransform), typeof(TextMeshProUGUI), typeof(Button));
+            m_RetryButton.layer = canvas.gameObject.layer;
+            m_RetryButton.transform.SetParent(canvas.transform, false);
+            var label = m_RetryButton.GetComponent<TextMeshProUGUI>();
+            label.rectTransform.sizeDelta = new Vector2(500f, 150f);
+            label.alignment = TextAlignmentOptions.Center;
+            label.fontSize = 52f;
+            // 使用默认字体也能显示的文字，不依赖热更字体资源。
+            label.text = "Retry";
+            var button = m_RetryButton.GetComponent<Button>();
+            button.targetGraphic = label;
+            button.onClick.AddListener(() => Global.gApp.gProcedureMgr.ChangeState(ProcedureDefine.MainScene));
+        }
+
+        private void RemoveRetryButton()
+        {
+            if (m_RetryButton == null) return;
+            Object.Destroy(m_RetryButton);
+            m_RetryButton = null;
+        }
+
         public override void OnLeave()
         {
             
@@ -116,6 +161,7 @@ namespace Game.Runtime.Hotfix
         public override void OnDestroy()
         {
             m_Destroyed = true;
+            RemoveRetryButton();
             Global.gApp.gDispatcherMgr.RemoveEventListener<bool>(EventDefine.LoadingFinish, OnLoadingFinish);
         }
     }

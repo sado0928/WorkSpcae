@@ -35,7 +35,7 @@ namespace Game.Runtime.Hotfix
                 gApp.OnIUpdate(dtTime);
             }        
             
-            if (Input.GetKeyDown(KeyCode.Escape))
+            if (Input.GetKeyDown(KeyCode.Escape) && !gApp.gProcedureMgr.IsLoading)
             {
                 gApp.gUIMgr.CloseAll();
             }

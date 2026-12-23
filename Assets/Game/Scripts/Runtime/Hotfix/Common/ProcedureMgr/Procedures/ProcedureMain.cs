@@ -6,9 +6,9 @@ namespace Game.Runtime.Hotfix
     {
         public override void OnEnter()
         {
-            Global.gApp.gUIMgr.OpenUIAsync<MainUI>(UIDefine.MainUI).SetCallback(ui =>
+            Global.gApp.gUIMgr.OpenEntryUIAsync<MainUI>(UIDefine.MainUI).SetCallback(ui =>
             {
-                // 失败或取消时也要结束遮罩并移除监听，避免影响下一次切场景。
+                // 主界面就绪后关闭遮罩，加载失败或取消时提供重试入口。
                 Global.gApp.gDispatcherMgr.Dispatch(EventDefine.LoadingFinish, ui != null);
                 if (ui == null) return;
                 Global.gApp.gAudioMgr.PlayBGM(AudioDefine.MainBgm,false);

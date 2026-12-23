@@ -4,21 +4,17 @@ using UnityEngine;
 
 namespace Game.Runtime.Hotfix
 {
-    /// <summary>
-    /// UI 层级枚举
-    /// </summary>
+    // UI 层级枚举
     public enum UILayer
     {
         Main = 0,      // 场景层 (主界面，HUD) - BaseOrder: 0
         Normal = 1,     // 普通层 (全屏界面，如背包、角色) - BaseOrder: 1000
         PopUp = 2,      // 弹窗层 (确认框，提示框) - BaseOrder: 2000
-        Top = 3,        // 顶层 (Loading，新手引导) - BaseOrder: 3000
-        System = 4      // 系统层 (断线重连，跑马灯) - BaseOrder: 4000
+        Top = 3,        // 顶层 (新手引导) - BaseOrder: 3000
+        System = 4      // 系统层 (Loading，断线重连，跑马灯) - BaseOrder: 4000
     }
 
-    /// <summary>
-    /// UI 配置结构
-    /// </summary>
+    // UI 配置结构
     public class UIConfig
     {
         public string Path;                // 资源地址
@@ -26,16 +22,13 @@ namespace Game.Runtime.Hotfix
         public ResTypeByScene ResTypeByScene;      // 资源归属场景
         public bool ClickMaskClose;        // 是否开启点击遮罩关闭
         public bool KeepCached;            // 是否保留 Prefab 资源，关闭时仍销毁实例
-        
     }
-    
-    /// <summary>
-    /// UI 异步加载句柄
-    /// </summary>
-    /// <typeparam name="T">UIBase 的具体类型</typeparam>
+
+    // UI 异步加载句柄
+    // T 为 UIBase 的具体类型
     public class UIHandle<T> where T : UIBase
     {
-        private Action<T> m_OnComplete;
+        private List<Action<T>> m_Callbacks;
         private T m_Result;
         private bool m_IsDone;
 
@@ -44,31 +37,36 @@ namespace Game.Runtime.Hotfix
             m_IsDone = false;
         }
 
-        /// <summary>
-        /// 设置加载完成后的回调
-        /// 如果已经加载完成，会立即执行回调
-        /// </summary>
+        #region 外部接口
+
+        // 每次注册的回调都执行一次，单个回调异常不影响其他订阅者。
+        // 如果已经加载完成，会立即执行回调
         public void SetCallback(Action<T> callback)
         {
+            if (callback == null) return;
             if (m_IsDone)
             {
                 InvokeCallback(callback);
                 return;
             }
-            m_OnComplete = callback;
+            m_Callbacks ??= new List<Action<T>>(1);
+            m_Callbacks.Add(callback);
         }
 
-        /// <summary>
-        /// 内部调用：标记加载完成。失败、取消或拦截均返回 null。
-        /// </summary>
+        #endregion
+
+        #region 内部接口
+
+        // 内部调用，标记加载完成。失败、取消或拦截均返回 null。
         public void Complete(T result)
         {
             if (m_IsDone) return;
             m_Result = result;
             m_IsDone = true;
-            var callback = m_OnComplete;
-            m_OnComplete = null;
-            InvokeCallback(callback);
+            if (m_Callbacks == null) return;
+            var callbacks = m_Callbacks;
+            m_Callbacks = null;
+            foreach (var callback in callbacks) InvokeCallback(callback);
         }
 
         private void InvokeCallback(Action<T> callback)
@@ -83,16 +81,14 @@ namespace Game.Runtime.Hotfix
                 Debug.LogException(e);
             }
         }
+
+        #endregion
     }
 
-    /// <summary>
-    /// UI数据对象基类
-    /// </summary>
+    // UI 数据对象基类
     public class UIDataBase {}
 
-    /// <summary>
-    /// UI 定义文件
-    /// </summary>
+    // UI 定义文件
     public static class UIDefine
     {
         public const string LoadingUI = "LoadingUI";
@@ -104,8 +100,6 @@ namespace Game.Runtime.Hotfix
         public const string HelpUI = "HelpUI";
         public const string SettingUI = "SettingUI";
         public const string ShopUI = "ShopUI";
-
-        #region 配置字典
 
         public static Dictionary<string, UIConfig> UIInfo = new Dictionary<string, UIConfig>()
         {
@@ -119,8 +113,6 @@ namespace Game.Runtime.Hotfix
             {SettingUI,new UIConfig(){Path ="Prefabs/UI/SettingUI",Layer = UILayer.Normal, ResTypeByScene = ResTypeByScene.Global}},
             {ShopUI,new UIConfig(){Path ="Prefabs/UI/ShopUI",Layer = UILayer.Normal, ResTypeByScene = ResTypeByScene.Global}},
         };
-
-        #endregion
 
         public static UIConfig GetUIConfig(string key)
         {

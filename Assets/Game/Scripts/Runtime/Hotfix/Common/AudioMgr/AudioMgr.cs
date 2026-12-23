@@ -3,17 +3,17 @@ using UnityEngine;
 
 namespace Game.Runtime.Hotfix
 {
-    /// <summary>
-    /// 功能全面、通用的声源管理器
-    /// 职责：
-    /// 1. BGM/SFX/Voice 分类管理。
-    /// 2. BGM 淡入淡出切换。
-    /// 3. SFX 对象池管理。
-    /// 4. 2D/3D 音效支持。
-    /// 5. 音量持久化与全局开关。
-    /// </summary>
+    // 功能全面、通用的声源管理器
+    // 职责：
+    // 1. BGM/SFX/Voice 分类管理。
+    // 2. BGM 切换，预留淡入淡出参数。
+    // 3. SFX 对象池管理。
+    // 4. 2D/3D 音效支持。
+    // 5. 音量持久化与全局开关。
     public class AudioMgr
     {
+        #region 字段与属性
+
         private App m_App;
         private Transform m_AudioRoot;
 
@@ -43,10 +43,14 @@ namespace Game.Runtime.Hotfix
         // 监听器
         private AudioListener m_MainListener;
 
+        #endregion
+
+        #region 生命周期
+
         public AudioMgr()
         {
             m_App = Global.gApp;
-            
+
             // 创建音频根节点
             GameObject go = new GameObject("AudioRoot");
             m_AudioRoot = go.transform;
@@ -71,9 +75,7 @@ namespace Game.Runtime.Hotfix
             LoadSettings();
         }
 
-        /// <summary>
-        /// 每帧驱动：处理监听器同步与冗余清理
-        /// </summary>
+        // 每帧驱动：处理监听器同步与冗余清理
         public void OnIUpdate(float dt)
         {
             foreach (var source in m_PlayingClips.Keys)
@@ -93,7 +95,7 @@ namespace Game.Runtime.Hotfix
             }
 
             // 二次保险：防止新场景异步加载后又带进来新的监听器
-            if (Time.frameCount % 60 == 0) 
+            if (Time.frameCount % 60 == 0)
             {
                 AudioListener[] listeners = Object.FindObjectsOfType<AudioListener>();
                 if (listeners.Length > 1)
@@ -106,56 +108,22 @@ namespace Game.Runtime.Hotfix
             }
         }
 
-        private bool CanPlay(AudioClip clip)
+        // 停止所有播放并释放音频引用，之后返回的加载结果由 CanPlay 处理。
+        public void OnDestroy()
         {
-            if (clip == null) return false;
-            if (!m_Destroyed) return true;
-            m_App.gResMgr.ReleaseAsset(clip);
-            return false;
-        }
-
-        private void BindClip(AudioSource source, AudioClip clip)
-        {
-            ReleaseClip(source);
-            source.clip = clip;
-            m_PlayingClips.Add(source, clip);
-        }
-
-        private void ReleaseClip(AudioSource source)
-        {
-            if (!m_PlayingClips.TryGetValue(source, out var clip)) return;
-            m_PlayingClips.Remove(source);
-            if (source != null)
+            m_Destroyed = true;
+            foreach (var source in new List<AudioSource>(m_PlayingClips.Keys)) ReleaseClip(source);
+            if (m_AudioRoot != null)
             {
-                source.Stop();
-                source.clip = null;
+                Global.gApp.gResMgr.Destroy(m_AudioRoot.gameObject);
             }
-            m_App.gResMgr.ReleaseAsset(clip);
         }
 
-        private AudioSource CreateAudioSource(string name, bool loop, Transform parent = null)
-        {
-            GameObject go = new GameObject(name);
-            go.transform.SetParent(parent ?? m_AudioRoot);
-            AudioSource source = go.AddComponent<AudioSource>();
-            source.playOnAwake = false;
-            source.loop = loop;
-            return source;
-        }
+        #endregion
 
-        #region 设置与音量控制
+        #region 外部接口 - 设置与音量控制
 
-        private void LoadSettings()
-        {
-            m_MusicVolume = PlayerPrefs.GetFloat(AudioDefine.MusicVolumeKey, AudioDefine.DefaultVolume);
-            m_SoundVolume = PlayerPrefs.GetFloat(AudioDefine.SoundVolumeKey, AudioDefine.DefaultVolume);
-            m_VoiceVolume = PlayerPrefs.GetFloat(AudioDefine.VoiceVolumeKey, AudioDefine.DefaultVolume);
-            m_IsMute = PlayerPrefs.GetInt(AudioDefine.IsMuteKey, 0) == 1;
-
-            ApplyBGMVolume();
-            ApplyVoiceVolume();
-        }
-
+        // 立即更新音乐和语音的静音状态，音效从下一次播放起生效。
         public void SetMute(bool isMute)
         {
             m_IsMute = isMute;
@@ -165,6 +133,7 @@ namespace Game.Runtime.Hotfix
             // 已播放的音效通常不动态改静音，下次播放生效
         }
 
+        // 音乐音量限制在 0 到 1 之间，并写入本地设置。
         public void SetMusicVolume(float volume)
         {
             m_MusicVolume = Mathf.Clamp01(volume);
@@ -172,37 +141,19 @@ namespace Game.Runtime.Hotfix
             ApplyBGMVolume();
         }
 
+        // 保存音效音量，后续播放使用新值。
         public void SetSoundVolume(float volume)
         {
             m_SoundVolume = Mathf.Clamp01(volume);
             PlayerPrefs.SetFloat(AudioDefine.SoundVolumeKey, m_SoundVolume);
         }
 
-        private void ApplyBGMVolume()
-        {
-            if (m_BGMSource != null)
-            {
-                m_BGMSource.mute = m_IsMute;
-                m_BGMSource.volume = m_MusicVolume * m_GlobalVolume;
-            }
-        }
-
-        private void ApplyVoiceVolume()
-        {
-            if (m_VoiceSource != null)
-            {
-                m_VoiceSource.mute = m_IsMute;
-                m_VoiceSource.volume = m_VoiceVolume * m_GlobalVolume;
-            }
-        }
-
         #endregion
 
-        #region BGM 播放
+        #region 外部接口 - 背景音乐
 
-        /// <summary>
-        /// 根据配置 Key 播放 BGM
-        /// </summary>
+        // 根据配置 Key 播放 BGM
+        // 相同路径不会重复加载。fade 参数预留，当前直接切换音乐。
         public void PlayBGM(string key, bool fade = true)
         {
             AudioConfig config = AudioDefine.GetAudioConfig(key);
@@ -238,6 +189,7 @@ namespace Game.Runtime.Hotfix
             }, forceGlobal);
         }
 
+        // 停止播放并释放当前音频，尚未完成的旧请求按路径失效。
         public void StopBGM()
         {
             ReleaseClip(m_BGMSource);
@@ -245,15 +197,14 @@ namespace Game.Runtime.Hotfix
         }
 
         public void PauseBGM() => m_BGMSource.Pause();
+
         public void UnPauseBGM() => m_BGMSource.UnPause();
 
         #endregion
 
-        #region SFX 播放 (2D)
+        #region 外部接口 - 音效与语音
 
-        /// <summary>
-        /// 根据配置 Key 播放 2D 音效
-        /// </summary>
+        // 根据配置 Key 播放 2D 音效
         public void PlaySFX(string key)
         {
             if (m_IsMute) return;
@@ -279,33 +230,7 @@ namespace Game.Runtime.Hotfix
             }, forceGlobal);
         }
 
-        private AudioSource GetAvailableSFXSource()
-        {
-            // 找空闲的
-            for (int i = 0; i < m_SFXPool.Count; i++)
-            {
-                if (!m_SFXPool[i].isPlaying) return m_SFXPool[i];
-            }
-
-            // 没找到则创建
-            if (m_SFXPool.Count < m_MaxSFXCount)
-            {
-                AudioSource source = CreateAudioSource($"SFX_{m_SFXPool.Count}", false);
-                m_SFXPool.Add(source);
-                return source;
-            }
-
-            // 还是没找到，抢占最旧的一个或第一个
-            return m_SFXPool[0];
-        }
-
-        #endregion
-
-        #region 3D 音效播放
-
-        /// <summary>
-        /// 根据配置 Key 在指定位置播放音效 (一次性)
-        /// </summary>
+        // 根据配置 Key 在指定位置播放音效 (一次性)
         public void PlaySFXAtPos(string key, Vector3 position)
         {
             if (m_IsMute) return;
@@ -329,9 +254,7 @@ namespace Game.Runtime.Hotfix
             }, forceGlobal);
         }
 
-        /// <summary>
-        /// 根据配置 Key 挂载到指定物体的 3D 音效
-        /// </summary>
+        // 根据配置 Key 挂载到指定物体的 3D 音效
         public void PlaySFXOnTransform(string key, Transform target)
         {
             if (m_IsMute || target == null) return;
@@ -353,13 +276,13 @@ namespace Game.Runtime.Hotfix
                 GameObject go = new GameObject("Temp3DAudio");
                 go.transform.SetParent(target);
                 go.transform.localPosition = Vector3.zero;
-                
+
                 AudioSource source = go.AddComponent<AudioSource>();
                 BindClip(source, clip);
                 source.spatialBlend = 1.0f;
                 source.volume = m_SoundVolume * m_GlobalVolume;
                 source.Play();
-                
+
                 // 使用框架定时器代替原生延迟销毁，确保切场景安全
                 Global.gApp.gTimerMgr.AddTimer(clip.length + 0.1f, 1, (t, isEnd) =>
                 {
@@ -368,13 +291,7 @@ namespace Game.Runtime.Hotfix
             }, forceGlobal);
         }
 
-        #endregion
-
-        #region 语音播放
-
-        /// <summary>
-        /// 根据配置 Key 播放语音
-        /// </summary>
+        // 根据配置 Key 播放语音
         public void PlayVoice(string key)
         {
             AudioConfig config = AudioDefine.GetAudioConfig(key);
@@ -391,13 +308,7 @@ namespace Game.Runtime.Hotfix
             }, forceGlobal);
         }
 
-        #endregion
-
-        #region 统一播放接口
-
-        /// <summary>
-        /// 智能播放：自动根据配置类型选择播放方式
-        /// </summary>
+        // 智能播放：自动根据配置类型选择播放方式
         public void Play(string key)
         {
             AudioConfig config = AudioDefine.GetAudioConfig(key);
@@ -421,15 +332,103 @@ namespace Game.Runtime.Hotfix
         }
 
         #endregion
-        
-        public void OnDestroy()
+
+        #region 内部接口 - 音源与引用
+
+        // 加载返回时若管理器已销毁，直接归还音频引用。
+        private bool CanPlay(AudioClip clip)
         {
-            m_Destroyed = true;
-            foreach (var source in new List<AudioSource>(m_PlayingClips.Keys)) ReleaseClip(source);
-            if (m_AudioRoot != null)
+            if (clip == null) return false;
+            if (!m_Destroyed) return true;
+            m_App.gResMgr.ReleaseAsset(clip);
+            return false;
+        }
+
+        // 切换音源前先释放旧片段，避免池中音源重复持有资源。
+        private void BindClip(AudioSource source, AudioClip clip)
+        {
+            ReleaseClip(source);
+            source.clip = clip;
+            m_PlayingClips.Add(source, clip);
+        }
+
+        // 先断开音源与片段的关联，再归还这次加载的引用。
+        private void ReleaseClip(AudioSource source)
+        {
+            if (!m_PlayingClips.TryGetValue(source, out var clip)) return;
+            m_PlayingClips.Remove(source);
+            if (source != null)
             {
-                Global.gApp.gResMgr.Destroy(m_AudioRoot.gameObject);
+                source.Stop();
+                source.clip = null;
+            }
+            m_App.gResMgr.ReleaseAsset(clip);
+        }
+
+        private AudioSource CreateAudioSource(string name, bool loop, Transform parent = null)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.SetParent(parent ?? m_AudioRoot);
+            AudioSource source = go.AddComponent<AudioSource>();
+            source.playOnAwake = false;
+            source.loop = loop;
+            return source;
+        }
+
+        // 优先使用闲置音源，达到上限后复用池中的第一个音源。
+        private AudioSource GetAvailableSFXSource()
+        {
+            // 找空闲的
+            for (int i = 0; i < m_SFXPool.Count; i++)
+            {
+                if (!m_SFXPool[i].isPlaying) return m_SFXPool[i];
+            }
+
+            // 没找到则创建
+            if (m_SFXPool.Count < m_MaxSFXCount)
+            {
+                AudioSource source = CreateAudioSource($"SFX_{m_SFXPool.Count}", false);
+                m_SFXPool.Add(source);
+                return source;
+            }
+
+            // 还是没找到，抢占最旧的一个或第一个
+            return m_SFXPool[0];
+        }
+
+        #endregion
+
+        #region 内部接口 - 音量设置
+
+        private void LoadSettings()
+        {
+            m_MusicVolume = PlayerPrefs.GetFloat(AudioDefine.MusicVolumeKey, AudioDefine.DefaultVolume);
+            m_SoundVolume = PlayerPrefs.GetFloat(AudioDefine.SoundVolumeKey, AudioDefine.DefaultVolume);
+            m_VoiceVolume = PlayerPrefs.GetFloat(AudioDefine.VoiceVolumeKey, AudioDefine.DefaultVolume);
+            m_IsMute = PlayerPrefs.GetInt(AudioDefine.IsMuteKey, 0) == 1;
+
+            ApplyBGMVolume();
+            ApplyVoiceVolume();
+        }
+
+        private void ApplyBGMVolume()
+        {
+            if (m_BGMSource != null)
+            {
+                m_BGMSource.mute = m_IsMute;
+                m_BGMSource.volume = m_MusicVolume * m_GlobalVolume;
             }
         }
+
+        private void ApplyVoiceVolume()
+        {
+            if (m_VoiceSource != null)
+            {
+                m_VoiceSource.mute = m_IsMute;
+                m_VoiceSource.volume = m_VoiceVolume * m_GlobalVolume;
+            }
+        }
+
+        #endregion
     }
 }

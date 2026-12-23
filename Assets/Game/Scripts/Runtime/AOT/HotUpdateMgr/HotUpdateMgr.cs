@@ -16,6 +16,8 @@ namespace Game.Runtime.AOT
     // ===================================================================================
     public class HotUpdateMgr : MonoBehaviour
     {
+        #region 外部接口 - Inspector 配置
+
         [Header("UI 引用")] public Slider progressSlider;
         public TextMeshProUGUI infoText;
         public TextMeshProUGUI versionText;
@@ -31,6 +33,10 @@ namespace Game.Runtime.AOT
         [Header("下载策略")]
         [Min(1)] public int maxAttempts = 3;
         [Min(1)] public int fileTimeout = 60;
+
+        #endregion
+
+        #region 字段与属性
 
         private bool UseHotUpdate => !Application.isEditor || simulateHotUpdateInEditor;
 
@@ -55,12 +61,21 @@ namespace Game.Runtime.AOT
         private HotUpdateDownload m_Download;
         private bool m_Online;
 
+        #endregion
+
+        #region 生命周期
+
         private void Start()
         {
             InitializeUI();
             StartCoroutine(Run(BootSequence()));
         }
 
+        #endregion
+
+        #region 内部接口 - 版本与启动
+
+        // 按扫描、选版、同步、激活和启动的顺序执行，入口成功返回后提交版本。
         private IEnumerator BootSequence()
         {
             if (UseHotUpdate)
@@ -94,6 +109,7 @@ namespace Game.Runtime.AOT
             if (m_Store != null) ShowVersion(m_Store.SelectedTag);
         }
 
+        // 用包内清单和版本信息建立本地资源快照。
         private IEnumerator ScanLocalAssets()
         {
             UpdateUI(0, "正在分析本地资源…");
@@ -104,6 +120,7 @@ namespace Game.Runtime.AOT
             ShowVersion(m_Store.ActiveTag ?? tag);
         }
 
+        // 在线时检查安装包兼容性和清单摘要，离线时只选择完整的本地版本。
         private IEnumerator SelectRelease()
         {
             UpdateUI(0, "正在检查版本…");
@@ -190,6 +207,11 @@ namespace Game.Runtime.AOT
             }
         }
 
+        #endregion
+
+        #region 内部接口 - 启动界面
+
+        // 更新启动提示，仅在需要展示进度时显示进度条。
         private void UpdateUI(float progress, string msg, bool showSlider = false)
         {
             if (progressSlider)
@@ -201,6 +223,7 @@ namespace Game.Runtime.AOT
             if (infoText) infoText.text = msg;
         }
 
+        // 优先使用 Inspector 引用，缺失时按场景节点名称查找。
         private void InitializeUI()
         {
             if (!progressSlider) progressSlider = GameObject.Find("Progress_Slider")?.GetComponent<Slider>();
@@ -218,5 +241,7 @@ namespace Game.Runtime.AOT
             versionText.text = $"App:v{Application.version}  Res:{res}";
             versionText.gameObject.SetActive(true);
         }
+
+        #endregion
     }
 }

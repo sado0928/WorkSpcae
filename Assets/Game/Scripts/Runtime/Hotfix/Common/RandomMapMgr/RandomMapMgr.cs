@@ -3,12 +3,12 @@ using UnityEngine;
 
 namespace Game.Runtime.Hotfix
 {
-    /// <summary>
-    /// 随机地图生成管理器 (Blob 47 算法 + 细胞自动机)
-    /// 职责：负责地图逻辑数据的生成、平滑处理，以及邻居掩码(Bitmask)到素材索引的映射。
-    /// </summary>
+    // 随机地图生成管理器 (Blob 47 算法 + 细胞自动机)
+    // 职责：负责地图逻辑数据的生成、平滑处理，以及邻居掩码(Bitmask)到素材索引的映射。
     public class RandomMapMgr
     {
+        #region 字段与属性
+
         // ---------------------------------------------------------
         // 核心映射表：由人工对齐的 47 个位掩码(Bitmask)
         // 每一个数值代表一种邻居组合，对应 level_0 到 level_46 瓦片资源
@@ -64,33 +64,25 @@ namespace Game.Runtime.Hotfix
             187   // [46] 左上 + 上 + 右 + 右下 + 下 + 左        = 1+2+8+16+32+128
         };
 
-        private byte[] m_MapData; 
+        private byte[] m_MapData;
         private byte[] m_QuickLookup = new byte[256];
         private int m_Width;
         private int m_Height;
+
+        #endregion
+
+        #region 生命周期
 
         public RandomMapMgr()
         {
             Init();
         }
 
-        private void Init()
-        {
-            // 预先建立 256 种全状态邻居掩码到 47 核心瓦片的降维映射
-            for (int i = 0; i < 256; i++)
-            {
-                m_QuickLookup[i] = (byte)CalculateStandardIndex(i);
-            }
-        }
+        #endregion
 
-        /// <summary>
-        /// 生成平滑的洞穴状随机地图
-        /// </summary>
-        /// <param name="width">地图宽度</param>
-        /// 
-        /// <param name="height">地图高度</param>
-        /// <param name="fillPercent">墙体填充率 (建议 45-50)</param>
-        /// <param name="smoothCycles">平滑迭代次数 (建议 5)</param>
+        #region 外部接口
+
+        // 按指定宽高生成洞穴地图。墙体填充率 fillPercent 建议为 45 到 50，平滑次数 smoothCycles 建议为 5。
         public void Generate(int width, int height, int fillPercent, int smoothCycles = 5)
         {
             m_Width = width;
@@ -110,6 +102,31 @@ namespace Game.Runtime.Hotfix
             }
         }
 
+        // 获取坐标对应的 47 种核心瓦片索引之一 (0-46)
+        // 越界或空地返回 -1，调用方跳过绘制。
+        public int GetTileIndex(int x, int y)
+        {
+            if (x < 0 || x >= m_Width || y < 0 || y >= m_Height) return -1;
+            if (m_MapData[y * m_Width + x] == 0) return -1;
+
+            int rawMask = Get8NeighborMask(x, y);
+            return m_QuickLookup[rawMask];
+        }
+
+        #endregion
+
+        #region 内部接口
+
+        // 预计算邻居掩码与素材索引的映射，避免渲染时重复计算。
+        private void Init()
+        {
+            // 预先建立 256 种全状态邻居掩码到 47 核心瓦片的降维映射
+            for (int i = 0; i < 256; i++)
+            {
+                m_QuickLookup[i] = (byte)CalculateStandardIndex(i);
+            }
+        }
+
         private void SmoothMap()
         {
             byte[] oldData = (byte[])m_MapData.Clone();
@@ -117,15 +134,13 @@ namespace Game.Runtime.Hotfix
             {
                 for (int y = 0; y < m_Height; y++)
                 {
-                    // ==========================================
                     // 【核心规则】
                     // 1. 边界格子：强制变成墙
                     // 2. 内部格子：正常平滑
-                    // ==========================================
-                    bool isBorder = 
-                        x == 0 || 
-                        x == m_Width - 1 || 
-                        y == 0 || 
+                    bool isBorder =
+                        x == 0 ||
+                        x == m_Width - 1 ||
+                        y == 0 ||
                         y == m_Height - 1;
 
                     if (isBorder)
@@ -160,18 +175,6 @@ namespace Game.Runtime.Hotfix
             return count;
         }
 
-        /// <summary>
-        /// 获取坐标对应的 47 种核心瓦片索引之一 (0-46)
-        /// </summary>
-        public int GetTileIndex(int x, int y)
-        {
-            if (x < 0 || x >= m_Width || y < 0 || y >= m_Height) return -1;
-            if (m_MapData[y * m_Width + x] == 0) return -1;
-
-            int rawMask = Get8NeighborMask(x, y);
-            return m_QuickLookup[rawMask];
-        }
-
         private int Get8NeighborMask(int x, int y)
         {
             int mask = 0;
@@ -189,15 +192,14 @@ namespace Game.Runtime.Hotfix
 
         private bool IsWall(int x, int y)
         {
-            if (x < 0 || x >= m_Width || y < 0 || y >= m_Height) return false; 
+            if (x < 0 || x >= m_Width || y < 0 || y >= m_Height) return false;
             return m_MapData[y * m_Width + x] == 1;
         }
 
         private int CalculateStandardIndex(int rawMask)
         {
             // 处理转角(Corner)与邻边(Edge)的依赖逻辑：
-         
-            
+
             int refined = rawMask;
             if ((rawMask & 2) == 0 || (rawMask & 128) == 0) refined &= ~1;  // 无N或无W -> 无NW
             if ((rawMask & 2) == 0 || (rawMask & 8) == 0)   refined &= ~4;  // 无N或无E -> 无NE
@@ -210,5 +212,7 @@ namespace Game.Runtime.Hotfix
             }
             return 8; // 兜底返回 255 (全填充)
         }
+
+        #endregion
     }
 }

@@ -7,13 +7,16 @@ namespace Game.Runtime.Hotfix
     // 事件管理类
     public class DispatcherMgr
     {
+        #region 字段与属性
+
         // 使用 Dictionary 存储事件，Key 为 EventDefine，Value 为 MulticastDelegate
         private Dictionary<EventDefine, Delegate> m_HandlerDic = new Dictionary<EventDefine, Delegate>();
-        
-        // =========================================================
-        // 添加事件监听 (Add)
-        // =========================================================
 
+        #endregion
+
+        #region 外部接口 - 注册监听
+
+        // 同一事件的监听器必须使用相同的参数类型和顺序。
         public void AddEventListener(EventDefine eventType, Action listener)
         {
             OnListenerAdding(eventType, listener);
@@ -38,25 +41,11 @@ namespace Game.Runtime.Hotfix
             m_HandlerDic[eventType] = (Action<T1, T2, T3>)m_HandlerDic[eventType] + listener;
         }
 
-        // 统一的添加前检查逻辑
-        private void OnListenerAdding(EventDefine eventType, Delegate listener)
-        {
-            if (!m_HandlerDic.ContainsKey(eventType))
-            {
-                m_HandlerDic[eventType] = null;
-            }
-            
-            Delegate d = m_HandlerDic[eventType];
-            if (d != null && d.GetType() != listener.GetType())
-            {
-                throw new Exception($"尝试为事件 {eventType} 添加不同类型的监听器。当前: {d.GetType().Name}, 添加: {listener.GetType().Name}");
-            }
-        }
+        #endregion
 
-        // =========================================================
-        // 移除事件监听 (Remove)
-        // =========================================================
+        #region 外部接口 - 移除监听
 
+        // 使用注册时的委托解除监听，最后一个监听移除后清理事件记录。
         public void RemoveEventListener(EventDefine eventType, Action listener)
         {
             OnListenerRemoving(eventType, listener);
@@ -77,41 +66,20 @@ namespace Game.Runtime.Hotfix
             OnListenerRemoving(eventType, listener);
         }
 
-        // 统一的移除逻辑
-        private void OnListenerRemoving(EventDefine eventType, Delegate listener)
-        {
-            if (m_HandlerDic.TryGetValue(eventType, out Delegate d))
-            {
-                if (d != null)
-                {
-                    // 移除委托
-                    d = Delegate.Remove(d, listener);
-                    
-                    if (d == null)
-                    {
-                        m_HandlerDic.Remove(eventType);
-                    }
-                    else
-                    {
-                        m_HandlerDic[eventType] = d;
-                    }
-                }
-            }
-        }
+        #endregion
 
-        // =========================================================
-        // 事件分发 (Dispatch)
-        // =========================================================
+        #region 外部接口 - 分发与清理
 
+        // 按注册顺序通知监听者，分发期间的增删从下一次分发生效。
         public void Dispatch(EventDefine eventType)
         {
             if (m_HandlerDic.TryGetValue(eventType, out Delegate d))
             {
                 if (d == null) return;
-                
+
                 // 获取调用列表（快照），防止回调中修改导致异常
                 Delegate[] invocationList = d.GetInvocationList();
-                
+
                 // 正序遍历，符合先注册先执行的直觉
                 for (int i = 0; i < invocationList.Length; i++)
                 {
@@ -132,7 +100,7 @@ namespace Game.Runtime.Hotfix
             if (m_HandlerDic.TryGetValue(eventType, out Delegate d))
             {
                 if (d == null) return;
-                
+
                 Delegate[] invocationList = d.GetInvocationList();
                 for (int i = 0; i < invocationList.Length; i++)
                 {
@@ -153,7 +121,7 @@ namespace Game.Runtime.Hotfix
             if (m_HandlerDic.TryGetValue(eventType, out Delegate d))
             {
                 if (d == null) return;
-                
+
                 Delegate[] invocationList = d.GetInvocationList();
                 for (int i = 0; i < invocationList.Length; i++)
                 {
@@ -174,7 +142,7 @@ namespace Game.Runtime.Hotfix
             if (m_HandlerDic.TryGetValue(eventType, out Delegate d))
             {
                 if (d == null) return;
-                
+
                 Delegate[] invocationList = d.GetInvocationList();
                 for (int i = 0; i < invocationList.Length; i++)
                 {
@@ -190,13 +158,53 @@ namespace Game.Runtime.Hotfix
             }
         }
 
-        // =========================================================
-        // 管理接口
-        // =========================================================
-
+        // 清空所有事件的监听器，局部退出请使用 RemoveEventListener。
         public void ClearAll()
         {
             m_HandlerDic.Clear();
         }
+
+        #endregion
+
+        #region 内部接口
+
+        // 统一的添加前检查逻辑
+        private void OnListenerAdding(EventDefine eventType, Delegate listener)
+        {
+            if (!m_HandlerDic.ContainsKey(eventType))
+            {
+                m_HandlerDic[eventType] = null;
+            }
+
+            Delegate d = m_HandlerDic[eventType];
+            if (d != null && d.GetType() != listener.GetType())
+            {
+                throw new Exception($"尝试为事件 {eventType} 添加不同类型的监听器。当前: {d.GetType().Name}, 添加: {listener.GetType().Name}");
+            }
+        }
+
+        // 统一的移除逻辑
+        private void OnListenerRemoving(EventDefine eventType, Delegate listener)
+        {
+            if (m_HandlerDic.TryGetValue(eventType, out Delegate d))
+            {
+                if (d != null)
+                {
+                    // 移除委托
+                    d = Delegate.Remove(d, listener);
+
+                    if (d == null)
+                    {
+                        m_HandlerDic.Remove(eventType);
+                    }
+                    else
+                    {
+                        m_HandlerDic[eventType] = d;
+                    }
+                }
+            }
+        }
+
+        #endregion
     }
 }
